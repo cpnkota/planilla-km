@@ -155,6 +155,24 @@ const chof = id => S.choferes.find(c => c.id === id);
 
 function go(v) { view = v; render(); window.scrollTo(0, 0); }
 
+/* ---------- instalación (acceso directo en el celular) ---------- */
+let bip = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); bip = e; render(); });
+window.addEventListener('appinstalled', () => { bip = null; S.instalada = true; save(); render(); toast('App instalada: buscá el ícono "Planilla Km" en tu celular'); });
+const standalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isMobile = () => isIOS() || /android/i.test(navigator.userAgent);
+function installBanner() {
+  if (standalone() || (S.noInstalarHasta && Date.now() < S.noInstalarHasta)) return '';
+  if (!bip && !isMobile()) return '';
+  let pasos;
+  if (bip) pasos = '<div class="btns"><button class="btn org" data-a="instalar">Instalar en mi celular</button><button class="btn" data-a="instalar-no">Ahora no</button></div>';
+  else if (isIOS()) pasos = (/crios|fxios|edgios/i.test(navigator.userAgent) ? '<p>Abrí este link en <b>Safari</b> (en iPhone solo Safari permite crear el acceso directo).</p>' : '') +
+    '<ol style="margin:6px 0 0;padding-left:20px"><li>Tocá el botón <b>Compartir</b> (cuadrado con flecha ↑) en la barra de Safari.</li><li>Elegí <b>Agregar a inicio</b>.</li><li>Tocá <b>Agregar</b>. Después abrí siempre la app desde ese ícono.</li></ol><div class="btns"><button class="btn" data-a="instalar-no">Ya lo hice / Ahora no</button></div>';
+  else pasos = '<ol style="margin:6px 0 0;padding-left:20px"><li>Tocá los <b>tres puntos ⋮</b> arriba a la derecha de Chrome.</li><li>Elegí <b>Instalar aplicación</b> o <b>Agregar a pantalla principal</b>.</li></ol><div class="btns"><button class="btn" data-a="instalar-no">Ya lo hice / Ahora no</button></div>';
+  return `<div class="card inst"><b>Poné la app en la pantalla de tu celular</b><div class="mut">Queda un ícono "Planilla Km" para abrirla directo, como cualquier aplicación.</div>${pasos}</div>`;
+}
+
 /* ---------- pantallas ---------- */
 function topbar(title, sub, back, menu) {
   return `<div class="top">${back ? `<button class="ib" data-a="${back}" aria-label="Volver">‹</button>` : ''}<div class="grow"><h1>${esc(title)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>${menu ? `<button class="ib" data-a="menu" aria-label="Menú">☰</button>` : ''}</div>`;
@@ -171,6 +189,7 @@ function render() {
 
 function vInicio() {
   return topbar('Planilla de Km', 'CCT Camioneros - registro mensual de kilómetros') + `<main>
+  ${installBanner()}
   <div class="card"><h2>¿Quién va a usar este celular?</h2>
   <p class="mut">La información queda guardada en este dispositivo. Al cerrar el mes se envía un archivo Excel al estudio.</p>
   <div class="btns"><button class="btn pri" data-a="modo-empleador">Soy el empleador</button><button class="btn" data-a="modo-estudio">Soy el estudio contable</button></div></div>
@@ -203,6 +222,7 @@ function vHome() {
   const pendPrev = per !== prevP && !S.envios[prevP] && act.some(c => { const p = getPl(prevP, c.id); return p && p.viajes.length; }) ? prevP : '';
   const old = !S.ultimoBackup || (Date.now() - S.ultimoBackup) > 30 * 864e5;
   return topbar(e.razon, 'CUIT ' + e.cuit, '', true) + perBar() + `<main>
+  ${installBanner()}
   ${old ? `<div class="card warns"><b>Hacé una copia de seguridad.</b> <span class="mut">Los datos están solo en este celular.</span><div class="btns"><button class="btn" data-a="backup">Exportar copia</button></div></div>` : ''}
   ${pendPrev ? `<div class="card warns"><b>Falta enviar ${esc(perLabel(pendPrev))} al estudio.</b><div class="btns"><button class="btn org" data-a="goper" data-p="${esc(pendPrev)}">Ir a ${esc(perLabel(pendPrev))}</button></div></div>` : ''}
   <h3>Choferes (${act.length})</h3>
@@ -476,6 +496,7 @@ function menu() {
   const est = S.modo === 'estudio';
   openSheet(`<div class="row"><h2 style="margin:0">Menú</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div><div class="btns" style="flex-direction:column">
   ${est ? '' : '<button class="btn w" data-a="m-emp">Datos del empleador</button>'}
+  ${standalone() ? '' : '<button class="btn w" data-a="m-inst">Poner la app en la pantalla del celular</button>'}
   <button class="btn w" data-a="m-fer">Feriados nacionales</button>
   <button class="btn w" data-a="backup">Exportar copia de seguridad</button>
   <button class="btn w" data-a="restore">Restaurar copia de seguridad</button>
@@ -526,6 +547,8 @@ document.addEventListener('click', ev => {
     case 'print-all': { const it = S.choferes.filter(c => c.activo !== false).map(c => ({c, pl: getPl(per, c.id)})).filter(x => x.pl && x.pl.viajes.length).map(x => ({empresa: S.empresa, c: x.c, pl: x.pl, r: calc(x.pl, x.c, fer())}));
       if (!it.length) toast('No hay viajes cargados en el mes.'); else doPrint(it); break; }
     case 'export': exportEmpleador(); break;
+    case 'instalar': if (bip) { const e = bip; bip = null; e.prompt(); e.userChoice.then(c => { if (c.outcome !== 'accepted') render(); }).catch(() => {}); } break;
+    case 'instalar-no': S.noInstalarHasta = Date.now() + 7 * 864e5; save(); render(); break;
     case 'goper': per = b.dataset.p; render(); break;
     case 'send-share': enviar('share'); break;
     case 'send-mail': enviar('mail'); break;
@@ -533,6 +556,7 @@ document.addEventListener('click', ev => {
     case 'backup': closeSheet(); backup(); break;
     case 'restore': closeSheet(); restore(); break;
     case 'm-emp': closeSheet(); go({v: 'empresa'}); break;
+    case 'm-inst': closeSheet(); S.noInstalarHasta = 0; save(); if (bip) document.querySelector('[data-a=instalar]')?.click(); render(); window.scrollTo(0, 0); break;
     case 'm-fer': closeSheet(); go({v: 'ajustes'}); break;
     case 'm-modo': closeSheet(); S.modo = S.modo === 'estudio' ? 'empleador' : 'estudio'; save(); go({v: 'home'}); break;
     case 'm-bajas': { const bj = S.choferes.filter(c => c.activo === false);
