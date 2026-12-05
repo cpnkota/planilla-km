@@ -183,7 +183,7 @@ function render() {
   const A = $('#app');
   if (!S.modo) return A.innerHTML = vInicio();
   if (S.modo === 'empleador' && !S.empresa) return A.innerHTML = vEmpresa(true);
-  const f = {home: S.modo === 'estudio' ? vEstudio : vHome, planilla: vPlanilla, empresa: () => vEmpresa(false), chofer: vChofer, ajustes: vAjustes, ver: vVerImport}[view.v] || vHome;
+  const f = {mis: vMis, home: S.modo === 'estudio' ? vEstudio : vHome, planilla: vPlanilla, empresa: () => vEmpresa(false), chofer: vChofer, ajustes: vAjustes, ver: vVerImport}[view.v] || vHome;
   A.innerHTML = f();
 }
 
@@ -220,12 +220,13 @@ function vHome() {
   }).join('');
   const done = act.filter(c => { const p = getPl(per, c.id); return p && p.estado === 'cerrada'; }).length;
   const hoy = new Date(), cur = hoy.getFullYear() + '-' + pad(hoy.getMonth() + 1), prevP = perShift(cur, -1);
-  const pendPrev = per !== prevP && !S.envios[prevP] && act.some(c => { const p = getPl(prevP, c.id); return p && p.viajes.length; }) ? prevP : '';
+  const atras = estadoMeses().filter(m => m.pendiente && m.per < cur);
   const old = !S.ultimoBackup || (Date.now() - S.ultimoBackup) > 30 * 864e5;
   return topbar(e.razon, 'CUIT ' + e.cuit, '', true) + perBar() + `<main>
   ${installBanner()}
   ${old ? `<div class="card warns"><b>Hacé una copia de seguridad.</b> <span class="mut">Los datos están solo en este celular.</span><div class="btns"><button class="btn" data-a="backup">Exportar copia</button></div></div>` : ''}
-  ${pendPrev ? `<div class="card warns"><b>Falta enviar ${esc(perLabel(pendPrev))} al estudio.</b><div class="btns"><button class="btn org" data-a="goper" data-p="${esc(pendPrev)}">Ir a ${esc(perLabel(pendPrev))}</button></div></div>` : ''}
+  ${atras.length ? `<div class="card warns"><b>${atras.length === 1 ? 'Falta enviar ' + esc(perLabel(atras[0].per)) : 'Tenés ' + atras.length + ' meses sin enviar'} al estudio.</b><div class="btns"><button class="btn org" data-a="mis">Ver mis planillas</button></div></div>` : ''}
+  <div class="btns" style="margin-top:0"><button class="btn" data-a="mis">Mis planillas y envíos</button></div>
   <h3>Choferes (${act.length})</h3>
   <div class="list">${items || '<div class="empty">Primer paso: cargá a tus choferes con el botón de abajo.<br>Después tocá el nombre del chofer para cargar sus viajes.</div>'}</div>
   <div class="btns"><button class="btn ${act.length ? '' : 'pri'}" data-a="new-chofer">+ Agregar chofer</button>${act.length ? '' : '<button class="btn" data-a="nom-imp">Importar nómina desde Excel</button>'}</div>
@@ -234,6 +235,36 @@ function vHome() {
   <div class="btns"><button class="btn org" data-a="export" ${act.length ? '' : 'disabled'}>${S.envios[per] ? 'Reenviar / enviar copia' : 'Enviar al estudio'}</button><button class="btn" data-a="print-all" ${act.length ? '' : 'disabled'}>PDF para imprimir</button></div></div></main>`;
 }
 
+function estadoMeses() {
+  const act = S.choferes.filter(c => c.activo !== false), pers = new Set(Object.keys(S.envios || {}));
+  Object.values(S.planillas).forEach(p => { if (p.viajes && p.viajes.length) pers.add(p.periodo); });
+  const hoy = new Date(), cur = hoy.getFullYear() + '-' + pad(hoy.getMonth() + 1); pers.add(cur);
+  return [...pers].sort().reverse().map(pp => {
+    const pls = S.choferes.map(c => ({c, pl: getPl(pp, c.id)})).filter(x => x.pl && x.pl.viajes.length);
+    const cerr = pls.filter(x => x.pl.estado === 'cerrada').length, env = S.envios[pp], hist = (S.historial[pp] || []).filter(h => h.tipo !== 'copia');
+    const cambiado = env && pls.some(x => (x.pl.modTs || 0) > env);
+    let est, cls;
+    if (!pls.length) { est = 'Sin cargar'; cls = 'no'; }
+    else if (env) { est = cambiado ? 'Enviado, con cambios posteriores' : 'Enviado'; cls = cambiado ? 'wa' : 'ok'; }
+    else if (cerr === pls.length) { est = 'Cerrado, falta enviar'; cls = 'wa'; }
+    else { est = `En carga (${cerr} de ${pls.length} cerradas)`; cls = 'wa'; }
+    return {per: pp, n: pls.length, act: act.length, cerr, env, envios: hist.length, est, cls, pendiente: pls.length > 0 && (!env || cambiado)};
+  });
+}
+function vMis() {
+  const hoy = new Date(), cur = hoy.getFullYear() + '-' + pad(hoy.getMonth() + 1);
+  const ms = estadoMeses();
+  const card = m => `<div class="card" style="${m.pendiente && m.per < cur ? 'border:2px solid var(--org)' : ''}"><div class="chof"><div><div class="n" style="text-transform:capitalize">${esc(perLabel(m.per))}</div>
+    <div class="mut">${m.n ? `${m.n} planilla${m.n > 1 ? 's' : ''} con viajes · ${m.cerr} cerrada${m.cerr === 1 ? '' : 's'}` : 'Sin viajes cargados'}</div>
+    ${m.env ? `<div class="mut">Último envío: ${esc(fh(m.env))}${m.envios > 1 ? ` · ${m.envios} envíos` : ''}</div>` : ''}
+    ${m.pendiente && m.per < cur ? '<div class="go" style="margin-top:4px">Pendiente de enviar</div>' : ''}</div>
+    <span class="chip ${m.cls}">${esc(m.est)}</span></div>
+    <div class="btns"><button class="btn" data-a="goper" data-p="${esc(m.per)}">Abrir</button>${m.n ? `<button class="btn ${m.pendiente ? 'org' : ''}" data-a="mis-env" data-p="${esc(m.per)}">${m.env ? 'Reenviar' : 'Enviar'}</button>` : ''}</div></div>`;
+  const pend = ms.filter(m => m.pendiente && (m.per < cur || m.cerr === m.n));
+  return topbar('Mis planillas', 'Estado de envíos al estudio', 'home') + `<main>
+  ${pend.length ? `<div class="card warns"><b>${pend.length} mes${pend.length > 1 ? 'es' : ''} pendiente${pend.length > 1 ? 's' : ''} de enviar:</b> ${pend.map(m => esc(perLabel(m.per))).join(', ')}.</div>` : '<div class="card" style="border-color:var(--ok)"><b style="color:var(--ok)">Todo enviado.</b> <span class="mut">No hay meses pendientes.</span></div>'}
+  ${ms.map(card).join('')}</main>`;
+}
 function vChofer() {
   const c = view.id ? chof(view.id) : {};
   return topbar(view.id ? 'Editar chofer' : 'Nuevo chofer', '', 'home') + `<main><form class="card" id="fCh">
@@ -674,7 +705,7 @@ function confirmBox(msg, ok, fn) {
 function menu() {
   const est = S.modo === 'estudio';
   openSheet(`<div class="row"><h2 style="margin:0">Menú</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div><div class="btns" style="flex-direction:column">
-  ${est ? '' : '<button class="btn w" data-a="m-emp">Datos del empleador</button><button class="btn w" data-a="nom-imp">Importar nómina desde Excel</button><button class="btn w" data-a="nom-tpl">Descargar plantilla de nómina</button>'}
+  ${est ? '' : '<button class="btn w" data-a="mis">Mis planillas y envíos</button><button class="btn w" data-a="m-emp">Datos del empleador</button><button class="btn w" data-a="nom-imp">Importar nómina desde Excel</button><button class="btn w" data-a="nom-tpl">Descargar plantilla de nómina</button>'}
   ${standalone() ? '' : '<button class="btn w" data-a="m-inst">Poner la app en la pantalla del celular</button>'}
   <button class="btn w" data-a="m-fer">Feriados nacionales</button>
   <button class="btn w" data-a="backup">Exportar copia de seguridad</button>
@@ -713,7 +744,7 @@ document.addEventListener('click', ev => {
       const pl = getPl(per, view.id, true); const l = calc(pl, chof(view.id), fer()).rows.slice(-1)[0]; const f = $('#fTrip');
       f.sd.value = l.la; f.la.value = l.sd; f.km.value = l.km; f.sf.value = l.lf; f.lf.value = l.lf; f.sh.focus(); break; }
     case 'edit-trip': { const t = getPl(per, view.id).viajes.find(x => x.id === id); if (t) openSheet(tripForm(t, false)); break; }
-    case 'del-trip': { const pl = getPl(per, view.id); const tid = $("#fTrip").tid.value; confirmBox('¿Borrar este viaje?', 'Borrar', () => { pl.viajes = pl.viajes.filter(x => x.id !== tid); save(); render(); }); break; }
+    case 'del-trip': { const pl = getPl(per, view.id); const tid = $("#fTrip").tid.value; confirmBox('¿Borrar este viaje?', 'Borrar', () => { pl.viajes = pl.viajes.filter(x => x.id !== tid); pl.modTs = Date.now(); save(); render(); }); break; }
     case 'cru-': cruBtn(-1); break;
     case 'cru+': cruBtn(1); break;
     case 'close': {
@@ -727,7 +758,9 @@ document.addEventListener('click', ev => {
     case 'export': exportEmpleador(); break;
     case 'instalar': if (bip) { const e = bip; bip = null; e.prompt(); e.userChoice.then(c => { if (c.outcome !== 'accepted') render(); }).catch(() => {}); } break;
     case 'instalar-no': S.noInstalarHasta = Date.now() + 7 * 864e5; save(); render(); break;
-    case 'goper': per = b.dataset.p; render(); break;
+    case 'goper': per = b.dataset.p; go({v: 'home'}); break;
+    case 'mis': closeSheet(); go({v: 'mis'}); break;
+    case 'mis-env': per = b.dataset.p; exportEmpleador(); break;
     case 'send-share': enviar('share'); break;
     case 'send-mail': enviar('mail'); break;
     case 'send-save': enviar('save'); break;
@@ -793,7 +826,7 @@ document.addEventListener('submit', e => {
     if (!(num(o.km) > 0)) { toast('Cargá los km recorridos.'); return; }
     const t = {id: o.tid || uid(), sf: o.sf, sh: o.sh, sd: o.sd, lf: o.lf, lh: o.lh, la: o.la, oi: o.oi, of: o.of, km: num(o.km), km100: blank(o.km100) ? '' : num(o.km100), perm: blank(o.perm) ? '' : num(o.perm),
       cd: !!f.cd.checked, cruces: num($('#cruO').textContent), cruTF: !!f.cruTF.checked, cord: !!f.cord.checked, sur: !!f.sur.checked, obs: o.obs};
-    const i = pl.viajes.findIndex(x => x.id === t.id); if (i >= 0) pl.viajes[i] = t; else pl.viajes.push(t);
+    const i = pl.viajes.findIndex(x => x.id === t.id); if (i >= 0) pl.viajes[i] = t; else pl.viajes.push(t); pl.modTs = Date.now();
     save(); closeSheet(); render(); toast('Viaje guardado');
   }
 });
