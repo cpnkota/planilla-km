@@ -4,6 +4,8 @@
 {
 const VER = 1;
 const KEY = 'planillaKm.v1';
+const APPV = '14 (05/12/2026)';
+const isAndroid = () => /android/i.test(navigator.userAgent);
 const CCT = 'CONVENCION COLECTIVA DE TRABAJO Convenio Homologado el 22 de Enero de 2024 - EX - 2023 - 144708712 - APN - ATR#MT';
 const FER_DEF = ['2026-01-01','2026-02-16','2026-02-17','2026-03-24','2026-04-02','2026-04-03','2026-05-01','2026-05-25','2026-06-15','2026-06-20','2026-07-09','2026-08-17','2026-10-12','2026-11-09','2026-11-23','2026-12-08','2026-12-25'];
 const DIA_ENTREGA = 2; // día del mes siguiente para enviar la planilla (coincide con el control del estudio)
@@ -445,8 +447,8 @@ function vEstudio() {
   const heredada = esc0.desde && esc0.desde !== per;
   const cods = S.estudio.codigos;
   return topbar('Estudio contable', 'Control de planillas de km', '', true) + perBar() + `<main>
-  <div class="card"><b>Importar planillas de los empleadores</b><div class="mut">Elegí uno o varios Excel recibidos (Planilla_km_CUIT_AAAA-MM.xlsx).</div>
-  <div class="btns"><button class="btn pri" data-a="import">Importar Excel</button></div></div>
+  <div class="card"><b>Importar planillas de los empleadores</b><div class="mut">Elegí uno o varios archivos recibidos: Excel o PDF (Planilla_km_CUIT_AAAA-MM). El PDF que manda la app también trae los datos.</div>
+  <div class="btns"><button class="btn pri" data-a="import">Importar Excel o PDF</button></div></div>
   <div class="card"><b>Escala salarial de ${esc(perLabel(per))}</b>
   <div class="mut">${heredada ? `Rige la escala cargada en ${esc(perLabel(esc0.desde))}. Si hubo acuerdo nuevo, cargá los valores de este mes.` : esc0.desde ? 'Valores cargados para este mes.' : 'Cargá el básico mensual de cada categoría. Los meses siguientes la toman sola hasta que cargues otra.'}</div>
   ${cats.map((ct, i) => `<label for="esc${i}">${esc(ct)}</label><input id="esc${i}" data-cat="${esc(ct)}" inputmode="decimal" value="${esc(own[ct] || '')}" placeholder="${esc0.vals[ct] ? esc(esc0.vals[ct]) + ' (de ' + esc(perLabel(esc0.desde)) + ')' : 'Básico mensual'}">`).join('')}
@@ -609,7 +611,8 @@ function pdfDoc(items) {
   });
   return doc;
 }
-async function pdfBlob(items) { await needLibs(true); return pdfDoc(items).output('blob'); }
+async function pdfBlob(items, datos) { await needLibs(true); const d = pdfDoc(items); if (datos) d.setProperties({title: 'Planilla de km', keywords: 'PLKM1:' + btoa(unescape(encodeURIComponent(JSON.stringify(datos)))) + ':FIN'}); return d.output('blob'); }
+function pdfDatos(buf) { const b = new Uint8Array(buf); let t = ''; for (let i = 0; i < b.length; i += 65536) t += String.fromCharCode.apply(null, b.subarray(i, i + 65536)); const m = t.match(/PLKM1:([A-Za-z0-9+\/=]+):FIN/); if (!m) throw new Error('sin datos'); return JSON.parse(decodeURIComponent(escape(atob(m[1])))); }
 const itemsMes = () => S.choferes.filter(c => c.activo !== false).map(c => ({c, pl: getPl(per, c.id)})).filter(x => x.pl && x.pl.viajes.length).map(x => ({empresa: S.empresa, c: x.c, pl: x.pl, r: calc(x.pl, x.c, fer())}));
 async function pdfDescargar(items, name) {
   if (!items.length) return toast('No hay viajes cargados.');
@@ -626,12 +629,14 @@ async function exportEmpleador() {
     try {
       const e = S.empresa, pls = {}; items.forEach(x => pls[plKey(per, x.c.id)] = x.pl);
       const act = S.choferes.filter(c => c.activo !== false);
-      const xb = await excelEmpleador(items, {v: VER, periodo: per, empresa: e, choferes: act, planillas: pls, feriados: S.feriados, generado: new Date().toISOString()});
-      const pb = await pdfBlob(items);
+      const datos = {v: VER, periodo: per, empresa: e, choferes: act, planillas: pls, feriados: S.feriados, generado: new Date().toISOString()};
+      const xb = await excelEmpleador(items, datos);
+      const pb = await pdfBlob(items, datos);
       const base = `Planilla_km_${String(e.cuit).replace(/\D/g, '')}_${per}`;
       pendiente = {per, files: [{blob: xb, name: base + '.xlsx'}, {blob: new Blob([pb], {type: 'application/pdf'}), name: base + '.pdf'}]};
       pendiente.name = base + '.xlsx y .pdf';
-      const fl = pendiente.files.map(f => new File([f.blob], f.name, {type: f.blob.type}));
+      pendiente.soloPdf = isAndroid();
+      const fl = pendiente.files.filter(f => !pendiente.soloPdf || /\.pdf$/.test(f.name)).map(f => new File([f.blob], f.name, {type: f.blob.type}));
       const canFile = !!(navigator.canShare && navigator.canShare({files: fl}));
       openSheet(sendSheet(mailEstudio(), canFile));
     } catch (err) { console.error(err); toast('No se pudieron generar los archivos. Probá de nuevo con conexión.'); }
@@ -644,28 +649,28 @@ function asunto(tipo) { const e = S.empresa; const base = `Planilla de km - ${e.
 const fh = ts => new Date(ts).toLocaleString('es-AR', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'});
 function sendSheet(m, canFile) {
   const ya = S.envios[pendiente.per], hist = (S.historial[pendiente.per] || []).slice().reverse(), mio = S.empresa.miEmail || '';
-  const btnArchivo = (act, label) => canFile ? `<button class="btn org w big" data-a="${act}">${label}</button>` : `<button class="btn org w big" data-a="send-save">Descargar el Excel</button><div class="hint">Después adjuntalo con el clip en un mail (está en Descargas).</div>`;
+  const prim = canFile ? `<button class="btn org w big" style="margin:0" data-a="send-share">${ya ? 'Reenviar' : 'Enviar'} ${pendiente.soloPdf ? 'PDF' : 'Excel y PDF'} por Gmail</button>` : `<button class="btn org w big" style="margin:0" data-a="send-save">Descargar Excel y PDF</button>`;
   return `<div class="row"><h2 style="margin:0">${ya ? 'Reenviar planilla' : 'Enviar al estudio'}</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
-  <p class="mut" style="margin:4px 0 0">Archivo: <b>${esc(pendiente.name)}</b></p>
-  ${ya ? `<div class="card warns" style="margin-top:8px">Este mes ya se envió al estudio el ${esc(fh(ya))}. Si lo mandás de nuevo, el asunto dice <b>REENVÍO</b> para que el estudio use el último.</div>` : ''}
-  <details class="card" style="margin-top:10px"${ya ? '' : ' open'}><summary>Antes: mandarme una copia para revisar</summary>
-  <label for="myMail">Mi email</label><div class="row"><input id="myMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(mio)}" placeholder="tu@correo.com"><button class="btn" style="flex:none" data-a="copy-my">Copiar</button></div>
-  <div style="margin-top:10px">${canFile ? '<button class="btn w" data-a="send-copia">Enviarme una copia</button>' : '<button class="btn w" data-a="send-save">Descargar el Excel</button>'}</div>
-  <div class="hint">La copia no cuenta como envío al estudio. Si encontrás un error, <b>corregilo en la app</b> (tocá el viaje) y volvé a enviar: los cambios que hagas en el Excel no vuelven a la app.</div></details>
-  <h3>Paso 1: mandar el archivo al estudio</h3>
+  <p class="mut" style="margin:4px 0 0">${esc(perLabel(pendiente.per))}: ${pendiente.files.map(f => esc(f.name)).join(' y ')}</p>
+  ${ya ? `<div class="card warns" style="margin:8px 0 0">Ya se envió el ${esc(fh(ya))}. El asunto va a decir <b>REENVÍO</b>.</div>` : ''}
   <label for="sendMail">Email del estudio (queda guardado)</label>
   <div class="row"><input id="sendMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(m)}" placeholder="estudio@ejemplo.com"><button class="btn" style="flex:none" data-a="copy-mail">Copiar</button></div>
   <label>Asunto</label><div class="row"><input id="sendSubj" readonly value="${esc(asunto())}"><button class="btn" style="flex:none" data-a="copy-subj">Copiar</button></div>
-  <div style="margin-top:12px">${btnArchivo('send-share', ya ? 'Reenviar el archivo por Gmail' : 'Compartir el archivo por Gmail')}</div>
-  ${canFile ? '<div class="hint">Se abre la lista de aplicaciones: elegí <b>Gmail</b>. El Excel ya va adjunto. En "Para" pegá el email del estudio y en "Asunto" el asunto (botones Copiar).</div>' : ''}
-  <details style="margin-top:10px"><summary>Otra opción: mail armado sin adjunto</summary>
-  <button class="btn w" data-a="send-mail">Descargar el Excel y abrir un mail</button>
-  <div class="hint" style="color:var(--bad)"><b>Ese mail NO lleva el archivo.</b> Antes de enviarlo tenés que adjuntarlo con el clip desde Descargas.</div></details>
-  <h3>Paso 2: confirmar</h3>
-  <button class="btn pri w" data-a="send-ok">Sí, ya ${ya ? 'reenvié' : 'envié'} el archivo al estudio</button>
-  <div class="hint">La app marca el mes como enviado solo cuando lo confirmás.</div>
-  ${hist.length ? `<h3>Historial de ${esc(perLabel(pendiente.per))}</h3><ul style="margin:0;padding-left:18px">${hist.map(h => `<li>${esc(fh(h.ts))}: ${h.tipo === 'copia' ? 'copia a mi correo' : h.tipo === 'reenvio' ? 'reenvío al estudio' : 'envío al estudio'}</li>`).join('')}</ul>` : ''}`;
+  ${pendiente.soloPdf ? '<div class="card" style="margin:8px 0 0">En Android, Gmail solo acepta el <b>PDF</b> desde la app. No hace falta más: el PDF lleva todos los datos y el estudio arma el Excel desde ahí. <button class="btn w" style="margin-top:8px" data-a="send-xlsx">Si igual querés el Excel: descargarlo</button></div>' : ''}
+  <div class="hint">${canFile ? 'Tocá el botón naranja de abajo y elegí <b>Gmail</b>: los archivos ya van adjuntos. En "Para" y "Asunto" pegá lo que copiaste acá.' : 'Este equipo no permite compartir archivos: se descargan y los adjuntás con el clip en tu correo.'}</div>
+  <div id="sendMsg" class="card warns" style="display:none;margin-top:8px"></div>
+  <details class="card" style="margin-top:10px"><summary>Mandarme una copia para revisar</summary>
+  <label for="myMail">Mi email</label><div class="row"><input id="myMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(mio)}" placeholder="tu@correo.com"><button class="btn" style="flex:none" data-a="copy-my">Copiar</button></div>
+  <div style="margin-top:10px">${canFile ? '<button class="btn w" data-a="send-copia">Enviarme una copia</button>' : '<button class="btn w" data-a="send-save">Descargar Excel y PDF</button>'}</div>
+  <div class="hint">La copia no cuenta como envío al estudio. Si encontrás un error, corregilo en la app y volvé a enviar: lo que cambies en el Excel no vuelve a la app.</div></details>
+  <details class="card"><summary>Otra opción: mail armado sin adjunto</summary>
+  <button class="btn w" data-a="send-mail">Descargar archivos y abrir un mail</button>
+  <div class="hint" style="color:var(--bad)"><b>Ese mail NO lleva los archivos.</b> Adjuntalos con el clip desde Descargas antes de enviarlo.</div></details>
+  ${hist.length ? `<details class="card"><summary>Historial de envíos (${hist.length})</summary><ul style="margin:0;padding-left:18px">${hist.map(h => `<li>${esc(fh(h.ts))}: ${h.tipo === 'copia' ? 'copia a mi correo' : h.tipo === 'reenvio' ? 'reenvío al estudio' : 'envío al estudio'}</li>`).join('')}</ul></details>` : ''}
+  <div class="sbar"><div class="mut" style="font-size:13px;margin-bottom:6px">1) ${ya ? 'Reenviá' : 'Enviá'} los archivos · 2) Confirmá</div>${prim}
+  <button class="btn pri w" style="margin-top:8px" data-a="send-ok">2) Sí, ya ${ya ? 'reenvié' : 'envié'} el archivo</button></div>`;
 }
+function sendMsg(t, fallo) { const d = $('#sendMsg'); if (d) { d.innerHTML = esc(t) + (fallo && !pendiente.soloPdf ? `<button class="btn org w" style="margin-top:10px" data-a="send-pdf">Enviar solo el PDF por Gmail</button>` : '') + `<button class="btn pri w" style="margin-top:8px" data-a="send-ok">Sí, ya ${S.envios[pendiente.per] ? 'reenvié' : 'envié'} el archivo</button>`; d.style.display = 'block'; d.scrollIntoView({block: 'center', behavior: 'smooth'}); } if (!fallo) toast(t); }
 async function copiar(txt) { try { await navigator.clipboard.writeText(txt); toast('Copiado'); } catch (e) { toast('No se pudo copiar: mantené apretado el texto para copiarlo.'); } }
 function bajar(blob, name) { const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); }
 function enviarFirma() {
@@ -682,20 +687,21 @@ function enviarFirma() {
 }
 async function enviar(modo) {
   if (!pendiente) return;
-  const fl = () => pendiente.files.map(f => new File([f.blob], f.name, {type: f.blob.type})), bajarTodo = () => pendiente.files.forEach((f, i) => setTimeout(() => bajar(f.blob, f.name), i * 400)), name = pendiente.name, e = S.empresa, inp = $('#sendMail'), m = (inp && inp.value.trim()) || mailEstudio();
+  const fl = solo => pendiente.files.filter(f => !solo || /\.pdf$/.test(f.name)).map(f => new File([f.blob], f.name, {type: f.blob.type})), bajarTodo = () => pendiente.files.forEach((f, i) => setTimeout(() => bajar(f.blob, f.name), i * 400)), name = pendiente.name, e = S.empresa, inp = $('#sendMail'), m = (inp && inp.value.trim()) || mailEstudio();
   if (mailOk(m) && e.estudioEmail !== m) { e.estudioEmail = m; save(); }
   const reg = tipo => { (S.historial[pendiente.per] = S.historial[pendiente.per] || []).push({ts: Date.now(), tipo}); save(); };
   if (modo === 'ok') { reg(S.envios[pendiente.per] ? 'reenvio' : 'estudio'); S.envios[pendiente.per] = Date.now(); save(); closeSheet(); render(); toast('Envío registrado'); return; }
   if (modo === 'copia') {
     const mi = ($('#myMail') && $('#myMail').value.trim()) || '';
     if (mi && mailOk(mi) && e.miEmail !== mi) { e.miEmail = mi; save(); }
-    try { await navigator.share({files: fl(), title: asunto('copia'), text: 'Copia para revisar antes de enviar al estudio.'}); reg('copia'); toast('Copia compartida. No cuenta como envío al estudio.'); }
+    try { await navigator.share({files: fl(pendiente.soloPdf), title: asunto('copia'), text: 'Copia para revisar antes de enviar al estudio.'}); reg('copia'); toast('Copia compartida. No cuenta como envío al estudio.'); }
     catch (err) { if (!err || err.name !== 'AbortError') { bajarTodo(); toast('Se descargó el archivo para que lo revises.'); } }
     return;
   }
-  if (modo === 'share') {
-    try { await navigator.share({files: fl(), title: asunto(), text: `Planilla de km de ${perLabel(pendiente.per)} - ${e.razon} (CUIT ${e.cuit}).`}); toast('Cuando lo hayas enviado, confirmalo en el Paso 2'); }
-    catch (err) { if (!err || err.name !== 'AbortError') { toast('No se pudo compartir. Se descarga el archivo para adjuntarlo a mano.'); bajarTodo(); } }
+  if (modo === 'share' || modo === 'share-pdf') {
+    if (modo === 'share-pdf') pendiente.soloPdf = true;
+    try { await navigator.share({files: fl(pendiente.soloPdf), title: asunto(), text: `Planilla de km de ${perLabel(pendiente.per)} - ${e.razon} (CUIT ${e.cuit}).`}); sendMsg('Cuando termines de enviarlo en Gmail, tocá "Sí, ya ' + (S.envios[pendiente.per] ? 'reenvié' : 'envié') + '" abajo.'); }
+    catch (err) { if (!err || err.name !== 'AbortError') { const sp = pendiente.soloPdf; sendMsg('El celular no dejó compartir (' + ((err && err.name) || 'error') + '). ' + (sp ? '' : 'Probá con el botón "Enviar solo el PDF". ') + 'Igual se descargaron los archivos: podés abrir Gmail y adjuntarlos con el clip desde Descargas. Después confirmá acá.', !sp); bajarTodo(); } }
   } else if (modo === 'mail') {
     if (!mailOk(m)) { toast('Escribí el email del estudio para abrir el mail.'); if (inp) inp.focus(); return; }
     bajarTodo();
@@ -708,7 +714,7 @@ async function importEstudio(files) {
   if (!needXlsx()) return;
   let ok = 0, bad = 0;
   for (const f of files) {
-    try { const wb = XLSX.read(await f.arrayBuffer(), {type: 'array'}); const d = unpackJson(wb.Sheets['_datos']);
+    try { const buf = await f.arrayBuffer(); const d = /\.pdf$/i.test(f.name) ? pdfDatos(buf) : unpackJson(XLSX.read(buf, {type: 'array'}).Sheets['_datos']);
       S.estudio.imports[String(d.empresa.cuit).replace(/\D/g, '') + '|' + d.periodo] = d; ok++; per = d.periodo; }
     catch (e) { bad++; }
   }
@@ -825,7 +831,7 @@ function menu() {
   <button class="btn w" data-a="restore">Restaurar copia de seguridad</button>
   ${est ? '' : '<button class="btn w" data-a="m-bajas">Ver choferes dados de baja</button>'}
   <button class="btn w" data-a="m-modo">Cambiar a modo ${est ? 'empleador' : 'estudio'}</button></div>
-  <p class="mut" style="margin-top:14px">Los datos se guardan solo en este dispositivo. Exportá una copia de seguridad al menos una vez por mes.</p>`);
+  <p class="mut" style="margin-top:14px">Los datos se guardan solo en este dispositivo. Exportá una copia de seguridad al menos una vez por mes.</p><p class="mut" style="font-size:12px">Versión de la app: ${APPV}</p>`);
 }
 
 /* ---------- eventos ---------- */
@@ -877,6 +883,8 @@ document.addEventListener('click', ev => {
     case 'mis': closeSheet(); go({v: 'mis'}); break;
     case 'mis-env': per = b.dataset.p; exportEmpleador(); break;
     case 'send-share': enviar('share'); break;
+    case 'send-pdf': enviar('share-pdf'); break;
+    case 'send-xlsx': { const f = pendiente && pendiente.files.find(x => /\.xlsx$/.test(x.name)); if (f) { bajar(f.blob, f.name); toast('Excel guardado en Descargas'); } break; }
     case 'send-mail': enviar('mail'); break;
     case 'send-save': enviar('save'); break;
     case 'send-ok': enviar('ok'); break;
@@ -897,7 +905,7 @@ document.addEventListener('click', ev => {
       openSheet(`<h2>Choferes dados de baja</h2>${bj.length ? bj.map(c => `<div class="card row"><span>${esc(c.nombre)}</span><button class="btn" style="flex:none" data-a="alta" data-id="${esc(c.id)}">Reactivar</button></div>`).join('') : '<p class="mut">No hay.</p>'}<button class="btn w" data-a="close-sheet">Cerrar</button>`); break; }
     case 'alta': chof(id).activo = true; save(); closeSheet(); render(); break;
     case 'save-fer': { const l = $('#ferTxt').value.split(/\s+/).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x)); S.feriados = [...new Set(l)].sort(); save(); toast(S.feriados.length + ' feriados guardados'); break; }
-    case 'import': pickFile('.xlsx', true, importEstudio); break;
+    case 'import': pickFile('.xlsx,.pdf,application/pdf', true, importEstudio); break;
     case 'export-est': exportEstudio(); break;
     case 'ver': go({v: 'ver', i: +b.dataset.i, rows: view.rows}); break;
     case 'print-ver': { const x = view.rows[view.i]; pdfDescargar([{empresa: x.im.empresa, c: x.c, pl: x.pl, r: x.r}], `Planilla_km_${per}.pdf`); break; }
@@ -958,6 +966,10 @@ document.addEventListener('submit', e => {
 });
 
 load(); render();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  const habia = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(reg => document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); })).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!habia || $('#upd')) return; const d = document.createElement('button'); d.id = 'upd'; d.className = 'btn org'; d.style.cssText = 'position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:40;box-shadow:0 4px 12px rgba(0,0,0,.25)'; d.textContent = 'Hay una versión nueva: tocá para actualizar'; d.onclick = () => location.reload(); document.body.appendChild(d); });
+}
 window.__calc = calc; // para pruebas
 }
