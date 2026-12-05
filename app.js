@@ -4,7 +4,7 @@
 {
 const VER = 1;
 const KEY = 'planillaKm.v1';
-const APPV = '13 (05/12/2026)';
+const APPV = '14 (05/12/2026)';
 const isAndroid = () => /android/i.test(navigator.userAgent);
 const CCT = 'CONVENCION COLECTIVA DE TRABAJO Convenio Homologado el 22 de Enero de 2024 - EX - 2023 - 144708712 - APN - ATR#MT';
 const FER_DEF = ['2026-01-01','2026-02-16','2026-02-17','2026-03-24','2026-04-02','2026-04-03','2026-05-01','2026-05-25','2026-06-15','2026-06-20','2026-07-09','2026-08-17','2026-10-12','2026-11-09','2026-11-23','2026-12-08','2026-12-25'];
@@ -568,16 +568,23 @@ function sendSheet(m, canFile) {
   <label for="sendMail">Email del estudio (queda guardado)</label>
   <div class="row"><input id="sendMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(m)}" placeholder="estudio@ejemplo.com"><button class="btn" style="flex:none" data-a="copy-mail">Copiar</button></div>
   <label>Asunto</label><div class="row"><input id="sendSubj" readonly value="${esc(asunto())}"><button class="btn" style="flex:none" data-a="copy-subj">Copiar</button></div>
+  ${canFile ? `<div class="card" style="margin:8px 0 0"><b>Cómo se envía (4 pasos)</b><ol style="margin:6px 0 0;padding-left:20px">
+  <li>Tocá el botón naranja de abajo y elegí <b>Gmail</b>. El ${pendiente.soloPdf ? 'PDF ya va adjunto' : 'Excel y el PDF ya van adjuntos'}.</li>
+  <li>En Gmail, tocá el renglón <b>"Para"</b>, mantené el dedo apretado y elegí <b>Pegar</b>: el mail del estudio ya queda copiado al tocar el botón naranja.</li>
+  <li>Tocá el <b>avión de papel ➤</b> arriba a la derecha de Gmail. Ese es el botón Enviar. Si "Para" está vacío, Gmail no envía.</li>
+  <li>Volvé a esta app y tocá <b>"Sí, ya ${ya ? 'reenvié' : 'envié'}"</b>.</li></ol></div>` : '<div class="hint">Este equipo no permite compartir archivos: usá el Plan B de abajo.</div>'}
   ${pendiente.soloPdf ? '<div class="card" style="margin:8px 0 0">En Android, Gmail solo acepta el <b>PDF</b> desde la app. No hace falta más: el PDF lleva todos los datos y el estudio arma el Excel desde ahí. <button class="btn w" style="margin-top:8px" data-a="send-xlsx">Si igual querés el Excel: descargarlo</button></div>' : ''}
-  <div class="hint">${canFile ? 'Tocá el botón naranja de abajo y elegí <b>Gmail</b>: los archivos ya van adjuntos. En "Para" y "Asunto" pegá lo que copiaste acá.' : 'Este equipo no permite compartir archivos: se descargan y los adjuntás con el clip en tu correo.'}</div>
   <div id="sendMsg" class="card warns" style="display:none;margin-top:8px"></div>
   <details class="card" style="margin-top:10px"><summary>Mandarme una copia para revisar</summary>
   <label for="myMail">Mi email</label><div class="row"><input id="myMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(mio)}" placeholder="tu@correo.com"><button class="btn" style="flex:none" data-a="copy-my">Copiar</button></div>
   <div style="margin-top:10px">${canFile ? '<button class="btn w" data-a="send-copia">Enviarme una copia</button>' : '<button class="btn w" data-a="send-save">Descargar Excel y PDF</button>'}</div>
   <div class="hint">La copia no cuenta como envío al estudio. Si encontrás un error, corregilo en la app y volvé a enviar: lo que cambies en el Excel no vuelve a la app.</div></details>
-  <details class="card"><summary>Otra opción: mail armado sin adjunto</summary>
-  <button class="btn w" data-a="send-mail">Descargar archivos y abrir un mail</button>
-  <div class="hint" style="color:var(--bad)"><b>Ese mail NO lleva los archivos.</b> Adjuntalos con el clip desde Descargas antes de enviarlo.</div></details>
+  <details class="card" ${canFile ? '' : 'open'}><summary><b>Plan B: si con el botón naranja no te sale</b></summary><ol style="margin:6px 0 0;padding-left:20px">
+  <li><button class="btn w" data-a="send-save">Descargar Excel y PDF</button></li>
+  <li style="margin-top:8px"><button class="btn w" data-a="send-mail">Abrir Gmail con el estudio y el asunto ya puestos</button></li>
+  <li style="margin-top:8px">En Gmail tocá el <b>clip 📎</b> (arriba) → <b>Adjuntar archivo</b> → <b>Descargas</b> y elegí los dos archivos <b>Planilla_km_…</b></li>
+  <li>Tocá el <b>avión de papel ➤</b> arriba a la derecha.</li>
+  <li>Volvé acá y tocá <b>"Sí, ya ${ya ? 'reenvié' : 'envié'}"</b>.</li></ol></details>
   ${hist.length ? `<details class="card"><summary>Historial de envíos (${hist.length})</summary><ul style="margin:0;padding-left:18px">${hist.map(h => `<li>${esc(fh(h.ts))}: ${h.tipo === 'copia' ? 'copia a mi correo' : h.tipo === 'reenvio' ? 'reenvío al estudio' : 'envío al estudio'}</li>`).join('')}</ul></details>` : ''}
   <div class="sbar"><div class="mut" style="font-size:13px;margin-bottom:6px">1) ${ya ? 'Reenviá' : 'Enviá'} los archivos · 2) Confirmá</div>${prim}
   <button class="btn pri w" style="margin-top:8px" data-a="send-ok">2) Sí, ya ${ya ? 'reenvié' : 'envié'} el archivo</button></div>`;
@@ -600,13 +607,13 @@ async function enviar(modo) {
   }
   if (modo === 'share' || modo === 'share-pdf') {
     if (modo === 'share-pdf') pendiente.soloPdf = true;
-    try { await navigator.share({files: fl(pendiente.soloPdf), title: asunto(), text: `Planilla de km de ${perLabel(pendiente.per)} - ${e.razon} (CUIT ${e.cuit}).`}); sendMsg('Cuando termines de enviarlo en Gmail, tocá "Sí, ya ' + (S.envios[pendiente.per] ? 'reenvié' : 'envié') + '" abajo.'); }
+    if (mailOk(m) && navigator.clipboard) navigator.clipboard.writeText(m).catch(() => {});
+    try { await navigator.share({files: fl(pendiente.soloPdf), title: asunto(), text: `Para: ${m}\nPlanilla de km de ${perLabel(pendiente.per)} - ${e.razon} (CUIT ${e.cuit}).`}); sendMsg('Acordate: en Gmail pegá el mail del estudio en "Para" y tocá el avión ➤. Cuando termines, tocá "Sí, ya ' + (S.envios[pendiente.per] ? 'reenvié' : 'envié') + '" abajo.'); }
     catch (err) { if (!err || err.name !== 'AbortError') { const sp = pendiente.soloPdf; sendMsg('El celular no dejó compartir (' + ((err && err.name) || 'error') + '). ' + (sp ? '' : 'Probá con el botón "Enviar solo el PDF". ') + 'Igual se descargaron los archivos: podés abrir Gmail y adjuntarlos con el clip desde Descargas. Después confirmá acá.', !sp); bajarTodo(); } }
   } else if (modo === 'mail') {
     if (!mailOk(m)) { toast('Escribí el email del estudio para abrir el mail.'); if (inp) inp.focus(); return; }
-    bajarTodo();
-    const body = `[ANTES DE ENVIAR: adjuntá los archivos ${name} con el clip (está en Descargas) y borrá este renglón]\n\nAdjunto la planilla de km de ${perLabel(pendiente.per)} de ${e.razon} (CUIT ${e.cuit}).`;
-    setTimeout(() => { location.href = 'mailto:' + encodeURIComponent(m).replace('%40', '@') + '?subject=' + encodeURIComponent(asunto()) + '&body=' + encodeURIComponent(body); }, 700);
+    const body = `[ANTES DE ENVIAR: tocá el clip, adjuntá ${name} desde Descargas y borrá este renglón]\n\nAdjunto la planilla de km de ${perLabel(pendiente.per)} de ${e.razon} (CUIT ${e.cuit}).`;
+    setTimeout(() => { location.href = 'mailto:' + encodeURIComponent(m).replace('%40', '@') + '?subject=' + encodeURIComponent(asunto()) + '&body=' + encodeURIComponent(body); }, 100);
     toast('Acordate de adjuntar ' + name);
   } else { bajarTodo(); toast('Archivo guardado en Descargas'); }
 }
