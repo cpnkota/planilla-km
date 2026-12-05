@@ -228,7 +228,7 @@ function vHome() {
   ${pendPrev ? `<div class="card warns"><b>Falta enviar ${esc(perLabel(pendPrev))} al estudio.</b><div class="btns"><button class="btn org" data-a="goper" data-p="${esc(pendPrev)}">Ir a ${esc(perLabel(pendPrev))}</button></div></div>` : ''}
   <h3>Choferes (${act.length})</h3>
   <div class="list">${items || '<div class="empty">Primer paso: cargá a tus choferes con el botón de abajo.<br>Después tocá el nombre del chofer para cargar sus viajes.</div>'}</div>
-  <div class="btns"><button class="btn ${act.length ? '' : 'pri'}" data-a="new-chofer">+ Agregar chofer</button></div>
+  <div class="btns"><button class="btn ${act.length ? '' : 'pri'}" data-a="new-chofer">+ Agregar chofer</button>${act.length ? '' : '<button class="btn" data-a="nom-imp">Importar nómina desde Excel</button>'}</div>
   <div class="card" style="margin-top:16px"><b>Enviar ${esc(perLabel(per))} al estudio</b><div class="mut">${done} de ${act.length} planillas cerradas. Se arma un Excel con todas las planillas del mes${mailEstudio() ? ' para ' + esc(mailEstudio()) : ''}.</div>
   ${S.envios[per] ? `<div class="mut" style="color:var(--ok)">✓ Enviado el ${esc(new Date(S.envios[per]).toLocaleString('es-AR'))}</div>` : ''}
   <div class="btns"><button class="btn org" data-a="export" ${act.length ? '' : 'disabled'}>${S.envios[per] ? 'Reenviar / enviar copia' : 'Enviar al estudio'}</button><button class="btn" data-a="print-all" ${act.length ? '' : 'disabled'}>Imprimir planillas</button></div></div></main>`;
@@ -242,6 +242,7 @@ function vChofer() {
   <label for="cPat">N° de patente del camión habitual</label><input id="cPat" name="patente" value="${esc(c.patente)}" style="text-transform:uppercase">
   <label for="cBase">Residencia habitual (localidad)</label><input id="cBase" name="base" value="${esc(c.base)}" list="dlLug">
   <div class="hint">Se usa para saber cuándo el chofer volvió a su casa y no corresponde permanencia fuera de residencia.</div>
+  <label for="cCat">Categoría</label><input id="cCat" name="categoria" value="${esc(c.categoria || 'Conductor larga distancia')}">
   <div class="btns"><button class="btn pri" type="submit">Guardar</button>${view.id ? '<button class="btn del" type="button" data-a="baja">Dar de baja</button>' : ''}</div></form>${datalist()}</main>`;
 }
 
@@ -512,6 +513,66 @@ function exportEstudio() {
   shareOrDownload(new Blob([XLSX.write(wb, {bookType: 'xlsx', type: 'array'})], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), `Resumen_km_${per}.xlsx`);
 }
 
+/* ---------- importar nómina ---------- */
+let nomPrev = null;
+const normCuil = c => String(c ?? '').replace(/\D/g, '');
+const fmtCuil = c => c.length === 11 ? c.slice(0, 2) + '-' + c.slice(2, 10) + '-' + c.slice(10) : c;
+function leerNomina(wb) {
+  const shName = wb.SheetNames.find(n => norm(n) === 'choferes') || wb.SheetNames.find(n => norm(n) !== 'instrucciones' && norm(n) !== 'empleador') || wb.SheetNames[0];
+  const a = XLSX.utils.sheet_to_json(wb.Sheets[shName], {header: 1, defval: '', raw: false});
+  const hi = a.findIndex(r => r.some(x => /cuil/i.test(x)) && r.some(x => /nombre/i.test(x)));
+  if (hi < 0) throw new Error('No encontré la fila de títulos con "Apellido y nombre" y "CUIL".');
+  const H = a[hi].map(x => norm(x)); const col = re => H.findIndex(h => re.test(h));
+  const ci = {nombre: col(/nombre/), cuil: col(/cuil/), patente: col(/patente/), base: col(/residencia|localidad/), categoria: col(/categoria/), activo: col(/activo/)};
+  const filas = [], errores = [], vistos = new Map();
+  a.slice(hi + 1).forEach((r, k) => {
+    const fila = hi + k + 2, g = key => ci[key] >= 0 ? String(r[ci[key]] ?? '').trim() : '';
+    const nombre = g('nombre'); if (!nombre && !g('cuil')) return;
+    if (/^ejemplo/i.test(nombre)) return;
+    const cuil = normCuil(g('cuil'));
+    if (!nombre) return errores.push(`Fila ${fila}: falta el nombre.`);
+    if (cuil.length !== 11) return errores.push(`Fila ${fila} (${nombre}): el CUIL debe tener 11 números.`);
+    if (!cuitOk(cuil)) return errores.push(`Fila ${fila} (${nombre}): el CUIL ${fmtCuil(cuil)} no es válido (dígito verificador).`);
+    if (vistos.has(cuil)) return errores.push(`Fila ${fila} (${nombre}): CUIL repetido con la fila ${vistos.get(cuil)}.`);
+    vistos.set(cuil, fila);
+    filas.push({nombre, cuil: fmtCuil(cuil), patente: g('patente').toUpperCase().replace(/\s/g, ''), base: g('base'), categoria: g('categoria') || 'Conductor larga distancia', activo: !/^no$/i.test(g('activo'))});
+  });
+  let emp = null; const es = wb.SheetNames.find(n => norm(n) === 'empleador');
+  if (es) { const b = XLSX.utils.sheet_to_json(wb.Sheets[es], {header: 1, defval: '', raw: false}); const row = b.slice(1).find(r => r.some(x => x) && !/^ejemplo/i.test(r[0])); if (row) emp = {razon: String(row[0]).trim(), cuit: String(row[1]).trim(), dom: String(row[2] || '').trim(), estudioEmail: String(row[3] || '').trim(), miEmail: String(row[4] || '').trim()}; }
+  return {filas, errores, emp};
+}
+async function importarNomina(f) {
+  if (!needXlsx() || !f) return;
+  let d; try { d = leerNomina(XLSX.read(await f.arrayBuffer(), {type: 'array'})); } catch (e) { toast(e.message && e.message.length < 120 ? e.message : 'No se pudo leer el Excel.'); return; }
+  const byCuil = c => S.choferes.find(x => normCuil(x.cuil) === normCuil(c));
+  const nuevos = [], cambios = [], iguales = [];
+  d.filas.forEach(r => { const ex = byCuil(r.cuil); if (!ex) return nuevos.push(r);
+    const dif = ['nombre', 'patente', 'base', 'categoria'].filter(k => r[k] && String(ex[k] || '') !== r[k]).concat(ex.activo === false && r.activo ? ['activo'] : []);
+    (dif.length ? cambios : iguales).push({r, ex, dif}); });
+  let avisoEmp = '';
+  if (d.emp && d.emp.cuit && normCuil(d.emp.cuit) !== normCuil(S.empresa.cuit)) avisoEmp = `El CUIT de la hoja Empleador (${esc(d.emp.cuit)}) no coincide con el de esta app (${esc(S.empresa.cuit)}). Revisá que sea la nómina correcta.`;
+  nomPrev = {nuevos, cambios, emp: d.emp};
+  const li = (arr, f) => arr.map(x => `<li>${f(x)}</li>`).join('');
+  openSheet(`<div class="row"><h2 style="margin:0">Vista previa de la nómina</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
+  ${avisoEmp ? `<div class="card warns">${avisoEmp}</div>` : ''}
+  <h3 style="color:var(--ok)">Choferes nuevos (${nuevos.length})</h3>${nuevos.length ? `<ul>${li(nuevos, r => `<b>${esc(r.nombre)}</b> · CUIL ${esc(r.cuil)}${r.patente ? ' · ' + esc(r.patente) : ''}${r.base ? ' · ' + esc(r.base) : ''}`)}</ul>` : '<p class="mut">Ninguno.</p>'}
+  <h3>Ya cargados con datos distintos (${cambios.length})</h3>${cambios.length ? `<ul>${li(cambios, x => `<b>${esc(x.ex.nombre)}</b>: ${x.dif.map(k => k === 'activo' ? 'reactivar' : `${({nombre: 'nombre', patente: 'patente', base: 'residencia', categoria: 'categoría'})[k]} "${esc(x.ex[k] || '-')}" → "${esc(x.r[k])}"`).join(', ')}`)}</ul>
+  <div class="tog"><span>Actualizar estos choferes con los datos del Excel</span><input type="checkbox" id="nomUpd"></div>` : '<p class="mut">Ninguno.</p>'}
+  ${iguales.length ? `<p class="mut">${iguales.length} chofer${iguales.length > 1 ? 'es' : ''} ya cargado${iguales.length > 1 ? 's' : ''} sin cambios.</p>` : ''}
+  ${d.errores.length ? `<div class="card warns"><b>Filas con errores (no se importan)</b><ul style="margin:6px 0 0;padding-left:18px">${li(d.errores, esc)}</ul><div class="hint">Corregilas en el Excel y volvé a importar.</div></div>` : ''}
+  <div class="btns"><button class="btn pri" data-a="nom-ok" ${nuevos.length || cambios.length ? '' : 'disabled'}>Importar</button><button class="btn" data-a="close-sheet">Cancelar</button></div>`);
+}
+function confirmarNomina() {
+  if (!nomPrev) return;
+  const upd = $('#nomUpd') && $('#nomUpd').checked;
+  nomPrev.nuevos.forEach(r => S.choferes.push({id: uid(), ...r}));
+  if (upd) nomPrev.cambios.forEach(({r, ex}) => { ['nombre', 'patente', 'base', 'categoria'].forEach(k => { if (r[k]) ex[k] = r[k]; }); if (r.activo) ex.activo = true; });
+  const e = nomPrev.emp;
+  if (e && S.empresa) { if (!S.empresa.estudioEmail && mailOk(e.estudioEmail)) S.empresa.estudioEmail = e.estudioEmail; if (!S.empresa.miEmail && mailOk(e.miEmail)) S.empresa.miEmail = e.miEmail; if (!S.empresa.dom && e.dom) S.empresa.dom = e.dom; }
+  const n = nomPrev.nuevos.length, u = upd ? nomPrev.cambios.length : 0; nomPrev = null;
+  save(); closeSheet(); go({v: 'home'}); toast(`${n} chofer${n === 1 ? '' : 'es'} nuevo${n === 1 ? '' : 's'}` + (u ? `, ${u} actualizado${u === 1 ? '' : 's'}` : ''));
+}
+
 /* ---------- copia de seguridad ---------- */
 function backup() { S.ultimoBackup = Date.now(); save(); shareOrDownload(new Blob([JSON.stringify(S)], {type: 'application/json'}), `copia_planilla_km_${ymd(new Date())}.json`); render(); }
 function pickFile(accept, multiple, cb) { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.multiple = multiple; i.onchange = () => cb([...i.files]); i.click(); }
@@ -524,7 +585,7 @@ function confirmBox(msg, ok, fn) {
 function menu() {
   const est = S.modo === 'estudio';
   openSheet(`<div class="row"><h2 style="margin:0">Menú</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div><div class="btns" style="flex-direction:column">
-  ${est ? '' : '<button class="btn w" data-a="m-emp">Datos del empleador</button>'}
+  ${est ? '' : '<button class="btn w" data-a="m-emp">Datos del empleador</button><button class="btn w" data-a="nom-imp">Importar nómina desde Excel</button><button class="btn w" data-a="nom-tpl">Descargar plantilla de nómina</button>'}
   ${standalone() ? '' : '<button class="btn w" data-a="m-inst">Poner la app en la pantalla del celular</button>'}
   <button class="btn w" data-a="m-fer">Feriados nacionales</button>
   <button class="btn w" data-a="backup">Exportar copia de seguridad</button>
@@ -583,6 +644,9 @@ document.addEventListener('click', ev => {
     case 'send-mail': enviar('mail'); break;
     case 'send-save': enviar('save'); break;
     case 'send-ok': enviar('ok'); break;
+    case 'nom-imp': closeSheet(); pickFile('.xlsx,.xls,.csv', false, ([f]) => importarNomina(f)); break;
+    case 'nom-ok': confirmarNomina(); break;
+    case 'nom-tpl': closeSheet(); fetch('plantilla_nomina.xlsx').then(r => r.blob()).then(b => bajar(b, 'Plantilla_nomina_choferes.xlsx')).catch(() => toast('No se pudo descargar la plantilla. Probá con conexión.')); break;
     case 'send-copia': enviar('copia'); break;
     case 'copy-my': { const v = $('#myMail').value.trim(); if (!mailOk(v)) toast('Escribí primero tu email.'); else { S.empresa.miEmail = v; save(); copiar(v); } break; }
     case 'copy-mail': { const v = $('#sendMail').value.trim(); if (!mailOk(v)) toast('Escribí primero el email del estudio.'); else copiar(v); break; }
