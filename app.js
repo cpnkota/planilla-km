@@ -426,35 +426,50 @@ function exportEmpleador() {
     const buf = XLSX.write(wb, {bookType: 'xlsx', type: 'array'});
     pendiente = {blob: new Blob([buf], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), name: `Planilla_km_${String(e.cuit).replace(/\D/g, '')}_${per}.xlsx`, per};
     const m = mailEstudio(), canFile = !!(navigator.canShare && navigator.canShare({files: [new File([pendiente.blob], pendiente.name, {type: pendiente.blob.type})]}));
-    openSheet(`<div class="row"><h2 style="margin:0">Enviar al estudio</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
-    <p class="mut">Archivo: ${esc(pendiente.name)}${m ? '<br>Destino: ' + esc(m) : ''}</p>
-    ${canFile ? '<button class="btn org w big" data-a="send-share">Compartir el archivo (Gmail, WhatsApp…)</button><div class="hint">Elegí Gmail o tu correo: el archivo ya va adjunto. ' + (m ? 'Escribí como destinatario ' + esc(m) + '.' : '') + '</div>' : ''}
-    <label for="sendMail" style="margin-top:14px">Email del estudio (queda guardado)</label><input id="sendMail" type="email" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(m)}" placeholder="estudio@ejemplo.com">
-    <button class="btn ${canFile ? '' : 'org big'} w" style="margin-top:10px" data-a="send-mail">Abrir un mail al estudio</button><div class="hint">Primero se guarda el Excel en el celular. Después adjuntalo en el mail que se abre (botón del clip).</div>
-    <button class="btn w" style="margin-top:10px" data-a="send-save">Solo guardar el archivo</button>`);
+    openSheet(sendSheet(m, canFile));
   };
   if (abiertas) confirmBox(`Hay ${abiertas} planilla${abiertas > 1 ? 's' : ''} sin cerrar. ¿Enviar igual como borrador?`, 'Enviar igual', proceed); else proceed();
 }
 
 let pendiente = null;
 function asunto() { const e = S.empresa; return `Planilla de km - ${e.razon} - CUIT ${e.cuit} - ${perLabel(pendiente.per)}`; }
+function sendSheet(m, canFile) {
+  const ya = S.envios[pendiente.per];
+  return `<div class="row"><h2 style="margin:0">Enviar al estudio</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
+  <p class="mut" style="margin:4px 0 0">Archivo: <b>${esc(pendiente.name)}</b></p>
+  <label for="sendMail">Email del estudio (queda guardado)</label>
+  <div class="row"><input id="sendMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(m)}" placeholder="estudio@ejemplo.com"><button class="btn" style="flex:none" data-a="copy-mail">Copiar</button></div>
+  <label>Asunto</label><div class="row"><input id="sendSubj" readonly value="${esc(asunto())}"><button class="btn" style="flex:none" data-a="copy-subj">Copiar</button></div>
+  <h3>Paso 1: mandar el archivo</h3>
+  ${canFile ? `<button class="btn org w big" data-a="send-share">Compartir el archivo por Gmail</button>
+  <div class="hint">Se abre la lista de aplicaciones: elegí <b>Gmail</b> (o tu correo). El Excel ya va adjunto. En "Para" pegá el email del estudio (botón Copiar de arriba).</div>`
+  : `<button class="btn org w big" data-a="send-save">Descargar el Excel</button>
+  <div class="hint">Después abrí tu correo, escribí un mail al estudio y adjuntá el archivo con el clip (está en Descargas).</div>`}
+  <details style="margin-top:10px"><summary>Otra opción: mail armado sin adjunto</summary>
+  <button class="btn w" data-a="send-mail">Descargar el Excel y abrir un mail</button>
+  <div class="hint" style="color:var(--bad)"><b>Ese mail NO lleva el archivo.</b> Antes de enviarlo tenés que adjuntarlo con el clip desde Descargas.</div></details>
+  <h3>Paso 2: confirmar</h3>
+  ${ya ? `<div class="mut" style="color:var(--ok)">✓ Marcado como enviado el ${esc(new Date(ya).toLocaleString('es-AR'))}</div>` : ''}
+  <button class="btn ${ya ? '' : 'pri'} w" data-a="send-ok">Sí, ya envié el archivo al estudio</button>
+  <div class="hint">La app marca el mes como enviado solo cuando lo confirmás.</div>`;
+}
+async function copiar(txt) { try { await navigator.clipboard.writeText(txt); toast('Copiado'); } catch (e) { toast('No se pudo copiar: mantené apretado el texto para copiarlo.'); } }
+function bajar(blob, name) { const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); }
 async function enviar(modo) {
   if (!pendiente) return;
   const {blob, name} = pendiente, e = S.empresa, inp = $('#sendMail'), m = (inp && inp.value.trim()) || mailEstudio();
   if (mailOk(m) && e.estudioEmail !== m) { e.estudioEmail = m; save(); }
-  const cuerpo = `Adjunto la planilla de km de ${perLabel(pendiente.per)} de ${e.razon} (CUIT ${e.cuit}), generada con la app Planilla de Km.`;
-  const marcar = () => { S.envios[pendiente.per] = Date.now(); save(); closeSheet(); render(); };
+  if (modo === 'ok') { S.envios[pendiente.per] = Date.now(); save(); closeSheet(); render(); toast('Mes marcado como enviado'); return; }
   if (modo === 'share') {
-    try { await navigator.share({files: [new File([blob], name, {type: blob.type})], title: asunto(), text: cuerpo}); marcar(); toast('Enviado'); }
-    catch (err) { if (!err || err.name !== 'AbortError') toast('No se pudo compartir. Probá con "Abrir un mail al estudio".'); }
-  } else {
-    if (modo === 'mail' && !mailOk(m)) { toast('Escribí el email del estudio para abrir el mail.'); const i = $('#sendMail'); if (i) i.focus(); return; }
-    const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000);
-    if (modo === 'mail') {
-      setTimeout(() => { location.href = 'mailto:' + encodeURIComponent(m).replace('%40', '@') + '?subject=' + encodeURIComponent(asunto()) + '&body=' + encodeURIComponent(cuerpo + '\n\n(Adjuntar el archivo ' + name + ' que se guardó en Descargas.)'); }, 600);
-      marcar(); toast('Adjuntá el archivo ' + name + ' en el mail');
-    } else { closeSheet(); toast('Archivo guardado en Descargas'); }
-  }
+    try { await navigator.share({files: [new File([blob], name, {type: blob.type})], title: asunto(), text: `Planilla de km de ${perLabel(pendiente.per)} - ${e.razon} (CUIT ${e.cuit}).`}); toast('Cuando lo hayas enviado, confirmalo en el Paso 2'); }
+    catch (err) { if (!err || err.name !== 'AbortError') { toast('No se pudo compartir. Se descarga el archivo para adjuntarlo a mano.'); bajar(blob, name); } }
+  } else if (modo === 'mail') {
+    if (!mailOk(m)) { toast('Escribí el email del estudio para abrir el mail.'); if (inp) inp.focus(); return; }
+    bajar(blob, name);
+    const body = `[ANTES DE ENVIAR: adjuntá el archivo ${name} con el clip (está en Descargas) y borrá este renglón]\n\nAdjunto la planilla de km de ${perLabel(pendiente.per)} de ${e.razon} (CUIT ${e.cuit}).`;
+    setTimeout(() => { location.href = 'mailto:' + encodeURIComponent(m).replace('%40', '@') + '?subject=' + encodeURIComponent(asunto()) + '&body=' + encodeURIComponent(body); }, 700);
+    toast('Acordate de adjuntar ' + name);
+  } else { bajar(blob, name); toast('Archivo guardado en Descargas'); }
 }
 async function importEstudio(files) {
   if (!needXlsx()) return;
@@ -553,6 +568,9 @@ document.addEventListener('click', ev => {
     case 'send-share': enviar('share'); break;
     case 'send-mail': enviar('mail'); break;
     case 'send-save': enviar('save'); break;
+    case 'send-ok': enviar('ok'); break;
+    case 'copy-mail': { const v = $('#sendMail').value.trim(); if (!mailOk(v)) toast('Escribí primero el email del estudio.'); else copiar(v); break; }
+    case 'copy-subj': copiar($('#sendSubj').value); break;
     case 'backup': closeSheet(); backup(); break;
     case 'restore': closeSheet(); restore(); break;
     case 'm-emp': closeSheet(); go({v: 'empresa'}); break;
