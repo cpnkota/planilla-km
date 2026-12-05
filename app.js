@@ -66,7 +66,8 @@ function eachDay(s, l, fn) { // recorre los días entre s y l con el tramo de ca
 function calc(pl, chofer, fer) {
   fer = fer instanceof Set ? fer : new Set(fer || []);
   const base = norm(chofer && chofer.base);
-  const v = (pl.viajes || []).map(x => ({...x, s: parse(x.sf, x.sh), l: parse(x.lf, x.lh)}))
+  // sin hora se toma el mediodía para ordenar y medir esperas; el recargo y los km por día se reparten por fecha
+  const v = (pl.viajes || []).map(x => ({...x, s: parse(x.sf, x.sh || '12:00'), l: parse(x.lf, x.lh || '12:00'), full: !!(x.sh && x.lh)}))
     .sort((a, b) => (a.s || 0) - (b.s || 0));
   const warns = [];
   const days = {};
@@ -74,23 +75,30 @@ function calc(pl, chofer, fer) {
     r.n = i + 1;
     r.kmN = num(r.km);
     const dur = r.s && r.l ? r.l - r.s : 0;
-    if (!r.s || !r.l) warns.push(`Viaje ${r.n}: falta fecha u hora de salida o llegada.`);
+    const fechas = [];
+    if (r.sf && r.lf) for (let d = parse(r.sf), e = parse(r.lf); d <= e && fechas.length < 62; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) fechas.push(d);
+    if (!r.sf || !r.lf) warns.push(`Viaje ${r.n}: falta la fecha de salida o de llegada.`);
     if (r.s && r.l && dur < 0) warns.push(`Viaje ${r.n}: la llegada es anterior a la salida.`);
     if (!r.kmN) warns.push(`Viaje ${r.n}: sin km recorridos.`);
     if (r.s && pl.periodo && r.sf.slice(0, 7) !== pl.periodo) warns.push(`Viaje ${r.n}: la salida (${dmy(r.sf)}) no es del período.`);
-    if (dur > 0 && r.kmN / (dur / 36e5) > 90) warns.push(`Viaje ${r.n}: promedio de ${fmt(r.kmN / (dur / 36e5))} km/h, revisar km u horarios.`);
+    if (r.full && dur > 0 && r.kmN / (dur / 36e5) > 90) warns.push(`Viaje ${r.n}: promedio de ${fmt(r.kmN / (dur / 36e5))} km/h, revisar km u horarios.`);
     const prev = v[i - 1];
-    if (prev && prev.l && r.s && r.s < prev.l) warns.push(`Viaje ${r.n}: empieza antes de que termine el viaje ${prev.n}.`);
+    if (prev && prev.l && r.s && (r.full && prev.full ? r.s < prev.l : r.sf < prev.lf)) warns.push(`Viaje ${r.n}: empieza antes de que termine el viaje ${prev.n}.`);
     // km al 100%: proporción del tiempo de viaje en sábado desde las 13, domingo o feriado nacional
-    let ov = 0;
-    if (dur > 0) eachDay(r.s, r.l, (d, a, b) => { const w = recWin(d, fer); if (w) { const x = Math.max(a, w[0]), y = Math.min(b, w[1]); if (y > x) ov += y - x; } });
-    r.km100Auto = dur > 0 ? Math.round(r.kmN * ov / dur) : (r.s && recWin(r.s, fer) && r.s >= recWin(r.s, fer)[0] ? r.kmN : 0);
+    let ov = 0; r.sabSinHora = false;
+    if (r.full && dur > 0) { eachDay(r.s, r.l, (d, a, b) => { const w = recWin(d, fer); if (w) { const x = Math.max(a, w[0]), y = Math.min(b, w[1]); if (y > x) ov += y - x; } }); r.km100Auto = Math.round(r.kmN * ov / dur); }
+    else if (r.full) r.km100Auto = r.s && recWin(r.s, fer) && r.s >= recWin(r.s, fer)[0] ? r.kmN : 0;
+    else { // sin horas: domingos y feriados completos; el sábado no se puede dividir en antes/después de las 13
+      let k = 0; fechas.forEach(d => { const ff = fer.has(ymd(d)) || d.getDay() === 0; if (ff) k++; else if (d.getDay() === 6) r.sabSinHora = true; });
+      r.km100Auto = fechas.length ? Math.round(r.kmN * k / fechas.length) : 0;
+    }
     r.km100C = blank(r.km100) ? r.km100Auto : num(r.km100);
+    if (r.sabSinHora && blank(r.km100)) warns.push(`Viaje ${r.n}: incluye sábado y no tiene hora, así que no se calculó recargo del 100% por ese día. Si manejó después de las 13 h, cargalo en "Km al 100%".`);
     if (r.km100C > r.kmN) warns.push(`Viaje ${r.n}: km al 100% mayores que los km recorridos.`);
     // km por día trabajado (para la garantía de 350 km/día del art. 32.3)
     const add = (k, km) => { const o = days[k] = days[k] || {km: 0, cord: false, first: i}; o.km += km; if (r.cord) o.cord = true; };
-    if (dur > 0) eachDay(r.s, r.l, (d, a, b) => add(ymd(d), r.kmN * (b - a) / dur));
-    else if (r.s) add(r.sf, r.kmN);
+    if (r.full && dur > 0) eachDay(r.s, r.l, (d, a, b) => add(ymd(d), r.kmN * (b - a) / dur));
+    else if (fechas.length) fechas.forEach(d => add(ymd(d), r.kmN / fechas.length));
   });
   v.forEach(r => r.viat = r.kmN);
   let diasTrab = 0;
@@ -237,7 +245,7 @@ function vPlanilla() {
   <div class="odo"><div><b>${fmt(T.km)}</b><span>Km recorridos</span></div><div><b>${fmt(T.km100)}</b><span>Km al 100%</span></div><div><b>${fmt(T.viat)}</b><span>Viático km</span></div>
   <div class="alt"><b>${T.cd}</b><span>Control descarga</span></div><div class="alt"><b>${T.perm}</b><span>Días f/residencia</span></div><div class="alt"><b>${T.cru}</b><span>Cruces frontera</span></div></div>
   ${closed ? `<div class="card" style="border-color:var(--ok)"><b style="color:var(--ok)">Planilla cerrada</b> <span class="mut">${pl.cerradaTs ? 'el ' + new Date(pl.cerradaTs).toLocaleString('es-AR') : ''}</span></div>` : ''}
-  ${r.warns.length ? `<div class="card warns"><b>Revisar antes de cerrar</b><ul style="margin:6px 0 0;padding-left:18px">${r.warns.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+  ${r.warns.length ? `<div class="card warns"><b>Avisos para revisar</b> <span class="mut">(no impiden cerrar)</span><ul style="margin:6px 0 0;padding-left:18px">${r.warns.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
   ${closed ? '' : '<button class="btn org w big" data-a="new-trip">+ Agregar viaje</button>'}
   ${r.rows.length ? `<div class="seg" role="tablist"><button class="${tabla ? '' : 'on'}" data-a="vista-tarjetas">Viajes</button><button class="${tabla ? 'on' : ''}" data-a="vista-tabla">Ver como planilla</button></div>` : ''}
   ${!r.rows.length ? `<div class="empty">Todavía no hay viajes en ${esc(perLabel(per))}.<br>Tocá el botón naranja <b>+ Agregar viaje</b>: se abre un formulario con la salida, la llegada y los km.</div>` : tabla ? tablaHtml(r, closed) : trips}
@@ -260,9 +268,9 @@ function tripForm(t, isNew) {
   const r = calc(pl, c, fer()); const cur = r.rows.find(x => x.id === t.id);
   return `<form id="fTrip" novalidate><div class="row"><h2 style="margin:0">${isNew ? 'Nuevo viaje' : 'Editar viaje'}</h2><button type="button" class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
   ${isNew && r.rows.length ? '<div class="btns"><button type="button" class="btn" data-a="vuelta">↩ Viaje de vuelta del último</button></div>' : ''}
-  <h3>Sale</h3><div class="g2"><div><label for="tSf">Fecha</label><input type="date" id="tSf" name="sf" value="${esc(t.sf)}" required></div><div><label for="tSh">Hora</label><input type="time" id="tSh" name="sh" value="${esc(t.sh)}" required></div></div>
+  <h3>Sale</h3><div class="g2"><div><label for="tSf">Fecha</label><input type="date" id="tSf" name="sf" value="${esc(t.sf)}" required></div><div><label for="tSh">Hora (opcional)</label><input type="time" id="tSh" name="sh" value="${esc(t.sh)}"></div></div>
   <label for="tSd">Sale de</label><input id="tSd" name="sd" list="dlLug" value="${esc(t.sd)}" required>
-  <h3>Llega</h3><div class="g2"><div><label for="tLf">Fecha</label><input type="date" id="tLf" name="lf" value="${esc(t.lf)}" required></div><div><label for="tLh">Hora</label><input type="time" id="tLh" name="lh" value="${esc(t.lh)}" required></div></div>
+  <h3>Llega</h3><div class="g2"><div><label for="tLf">Fecha</label><input type="date" id="tLf" name="lf" value="${esc(t.lf)}" required></div><div><label for="tLh">Hora (opcional)</label><input type="time" id="tLh" name="lh" value="${esc(t.lh)}"></div></div>
   <label for="tLa">Llega a</label><input id="tLa" name="la" list="dlLug" value="${esc(t.la)}" required>
   <h3>Kilómetros</h3><div class="g3"><div><label for="tOi">Odómetro sale</label><input id="tOi" name="oi" inputmode="numeric" value="${esc(t.oi)}"></div><div><label for="tOf">Odómetro llega</label><input id="tOf" name="of" inputmode="numeric" value="${esc(t.of)}"></div><div><label for="tKm">Km recorridos</label><input id="tKm" name="km" inputmode="decimal" value="${esc(t.km)}" required></div></div>
   <div class="hint">Si cargás el odómetro, los km se calculan solos.</div>
@@ -325,7 +333,7 @@ function vVerImport() {
 
 /* ---------- planilla impresa (formato del anexo del CCT) ---------- */
 function printHtml(empresa, c, pl, r) {
-  const rows = r.rows.map(t => `<tr><td>${esc(t.sh)}</td><td>${dmy(t.sf)}</td><td class="l">${esc(t.sd)}</td><td>${esc(t.lh)}</td><td>${dmy(t.lf)}</td><td class="l">${esc(t.la)}</td><td>${fmt(t.kmN)}</td><td>${t.km100C ? fmt(t.km100C) : ''}</td><td>${fmt(t.viat)}</td><td>${t.cdC || ''}</td><td>${t.permC || ''}</td><td>${t.permC || ''}</td><td>${t.cruC || ''}</td></tr>`);
+  const rows = r.rows.map(t => `<tr><td>${esc(t.sh)}</td><td>${dmy(t.sf)}</td><td class="l">${esc(t.sd)}</td><td>${esc(t.lh)}</td><td>${dmy(t.lf)}</td><td class="l">${esc(t.la)}</td><td>${fmt(t.kmN)}</td><td>${t.km100C ? fmt(t.km100C) : ''}${t.sabSinHora && blank(t.km100) ? ' *' : ''}</td><td>${fmt(t.viat)}</td><td>${t.cdC || ''}</td><td>${t.permC || ''}</td><td>${t.permC || ''}</td><td>${t.cruC || ''}</td></tr>`);
   while (rows.length < 16) rows.push('<tr>' + '<td></td>'.repeat(13) + '</tr>');
   const T = r.T;
   return `<div class="pl"><h4>${esc(CCT)}</h4>
@@ -334,7 +342,7 @@ function printHtml(empresa, c, pl, r) {
   <table><thead><tr><th>HORA</th><th>FECHA</th><th>SALE DE</th><th>HORA</th><th>FECHA</th><th>LLEGA A</th><th>KM. RECORR. 32.2</th><th>KM. AL 100% 32.2 (a)</th><th>VIATICO POR KM. 32.3</th><th>CONTROL DE DESCARG. 35</th><th>SIMPLE PRESENCIA 32.5 (b)</th><th>PERMANENCIA F/RESIDENCIA</th><th>CRUCE DE FRONTERA</th></tr></thead>
   <tbody>${rows.join('')}<tr><td colspan="6"><b>TOTALES</b></td><td><b>${fmt(T.km)}</b></td><td><b>${fmt(T.km100)}</b></td><td><b>${fmt(T.viat)}</b></td><td><b>${T.cd}</b></td><td><b>${T.perm}</b></td><td><b>${T.perm}</b></td><td><b>${T.cru}</b></td></tr></tbody></table>
   <div class="sig"><span>Conformidad del empleador</span><span>Conformidad del chofer</span></div>
-  <div class="nt">Viático por km: km efectivamente recorridos con garantía mínima de 350 km por día trabajado (700 km en zona cordillerana), art. 32.3. Simple presencia y permanencia fuera de residencia en días (art. 32.5, se abonan en conjunto). Control de descarga: máximo uno por día (art. 35).</div></div>`;
+  <div class="nt">Viático por km: km efectivamente recorridos con garantía mínima de 350 km por día trabajado (700 km en zona cordillerana), art. 32.3. Simple presencia y permanencia fuera de residencia en días (art. 32.5, se abonan en conjunto). Control de descarga: máximo uno por día (art. 35).${r.rows.some(t => t.sabSinHora && blank(t.km100)) ? ' (*) Viaje con sábado sin hora registrada: recargo del 100% del sábado a revisar.' : ''}</div></div>`;
 }
 function doPrint(items) { $('#print').innerHTML = items.map(x => printHtml(x.empresa, x.c, x.pl, x.r)).join(''); setTimeout(() => window.print(), 50); }
 
@@ -466,8 +474,7 @@ document.addEventListener('click', ev => {
     case 'close': {
       const c = chof(view.id), pl = getPl(per, view.id), r = calc(pl, c, fer());
       const doIt = () => { pl.estado = 'cerrada'; pl.cerradaTs = Date.now(); save(); render(); toast('Planilla cerrada'); };
-      if (r.warns.length) confirmBox(`Hay ${r.warns.length} aviso${r.warns.length > 1 ? 's' : ''} sin resolver. ¿Cerrar igual?`, 'Cerrar igual', doIt);
-      else confirmBox(`¿Cerrar la planilla de ${perLabel(per)}? Después podés reabrirla si hace falta.`, 'Cerrar', doIt);
+      confirmBox(r.warns.length ? `¿Cerrar la planilla de ${perLabel(per)}? ${r.warns.length > 1 ? `Los ${r.warns.length} avisos no impiden` : 'El aviso no impide'} cerrar: van en el Excel para que el estudio los revise.` : `¿Cerrar la planilla de ${perLabel(per)}? Después podés reabrirla si hace falta.`, 'Cerrar', doIt);
       break; }
     case 'reopen': { const pl = getPl(per, view.id); pl.estado = 'abierta'; delete pl.cerradaTs; save(); render(); break; }
     case 'print-one': { const c = chof(view.id), pl = getPl(per, view.id); doPrint([{empresa: S.empresa, c, pl, r: calc(pl, c, fer())}]); break; }
@@ -515,10 +522,10 @@ document.addEventListener('submit', e => {
     const pl = getPl(per, view.id, true); pl.numero = o.numero; pl.patente = (o.patente || '').toUpperCase().replace(/\s/g, ''); save(); render(); toast('Datos guardados');
   } else if (f.id === 'fTrip') {
     const pl = getPl(per, view.id, true);
-    const falta = [['sf', 'la fecha de salida'], ['sh', 'la hora de salida'], ['sd', 'el lugar de salida'], ['lf', 'la fecha de llegada'], ['lh', 'la hora de llegada'], ['la', 'el lugar de llegada'], ['km', 'los km recorridos']].find(([k]) => !f[k].value);
+    const falta = [['sf', 'la fecha de salida'], ['sd', 'el lugar de salida'], ['lf', 'la fecha de llegada'], ['la', 'el lugar de llegada'], ['km', 'los km recorridos']].find(([k]) => !f[k].value);
     if (falta) { toast('Falta completar ' + falta[1] + '.'); f[falta[0]].focus(); f[falta[0]].scrollIntoView({block: 'center'}); return; }
     if (o.sf.slice(0, 7) !== per) { toast('La fecha de salida tiene que ser de ' + perLabel(per) + '.'); return; }
-    if (parse(o.lf, o.lh) < parse(o.sf, o.sh)) { toast('La llegada no puede ser anterior a la salida.'); return; }
+    if (o.lf < o.sf || (o.lf === o.sf && o.sh && o.lh && o.lh < o.sh)) { toast('La llegada no puede ser anterior a la salida.'); return; }
     if (!(num(o.km) > 0)) { toast('Cargá los km recorridos.'); return; }
     const t = {id: o.tid || uid(), sf: o.sf, sh: o.sh, sd: o.sd, lf: o.lf, lh: o.lh, la: o.la, oi: o.oi, of: o.of, km: num(o.km), km100: blank(o.km100) ? '' : num(o.km100), perm: blank(o.perm) ? '' : num(o.perm),
       cd: !!f.cd.checked, cruces: num($('#cruO').textContent), cruTF: !!f.cruTF.checked, cord: !!f.cord.checked, sur: !!f.sur.checked, obs: o.obs};
