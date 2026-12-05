@@ -6,6 +6,8 @@ const VER = 1;
 const KEY = 'planillaKm.v1';
 const CCT = 'CONVENCION COLECTIVA DE TRABAJO Convenio Homologado el 22 de Enero de 2024 - EX - 2023 - 144708712 - APN - ATR#MT';
 const FER_DEF = ['2026-01-01','2026-02-16','2026-02-17','2026-03-24','2026-04-02','2026-04-03','2026-05-01','2026-05-25','2026-06-15','2026-06-20','2026-07-09','2026-08-17','2026-10-12','2026-11-09','2026-11-23','2026-12-08','2026-12-25'];
+const DIA_ENTREGA = 2; // día del mes siguiente para enviar la planilla (coincide con el control del estudio)
+const CLD = 'Conductor larga distancia';
 const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
 const R_KM = 0.000084;     // 0,0084% del salario por km (arts. 32.2 y 32.3)
 const P_VIAT = 0.054002;   // 32.5 a) viáticos por día de permanencia
@@ -38,7 +40,10 @@ function load() {
   if (!S) S = {v: VER, modo: null, empresa: null, choferes: [], planillas: {}, feriados: FER_DEF.slice(), estudio: {imports: {}, salarios: {}, divisor: 24}, ultimoBackup: null};
   S.estudio = S.estudio || {imports: {}, salarios: {}, divisor: 24};
   S.feriados = S.feriados || FER_DEF.slice();
+  S.estudio.escalas = S.estudio.escalas || {}; S.estudio.codigos = S.estudio.codigos || {}; S.estudio.baseKm = S.estudio.baseKm || 'cld';
+  Object.entries(S.estudio.salarios || {}).forEach(([p, v]) => { if (num(v) && !(S.estudio.escalas[p] && S.estudio.escalas[p][CLD])) (S.estudio.escalas[p] = S.estudio.escalas[p] || {})[CLD] = v; }); S.estudio.salarios = {};
   S.envios = S.envios || {}; S.historial = S.historial || {};
+  if (S.empresa && !S.empresa.alta) S.empresa.alta = Date.now();
   const u = urlEstudio();
   if (u) { S.estudioEmail = u; if (S.empresa && !S.empresa.estudioEmail) S.empresa.estudioEmail = u; }
 }
@@ -88,6 +93,8 @@ function calc(pl, chofer, fer) {
     if (!r.kmN) warns.push(`Viaje ${r.n}: sin km recorridos.`);
     if (r.s && pl.periodo && r.sf.slice(0, 7) !== pl.periodo) warns.push(`Viaje ${r.n}: la salida (${dmy(r.sf)}) no es del período.`);
     if (r.full && dur > 0 && r.kmN / (dur / 36e5) > 90) warns.push(`Viaje ${r.n}: promedio de ${fmt(r.kmN / (dur / 36e5))} km/h, revisar km u horarios.`);
+    if (!blank(r.oi) && !blank(r.of)) { const od = num(r.of) - num(r.oi); if (od <= 0) warns.push(`Viaje ${r.n}: el odómetro de llegada no es mayor que el de salida.`); else if (Math.abs(od - r.kmN) > Math.max(5, r.kmN * .05)) warns.push(`Viaje ${r.n}: los km cargados (${fmt(r.kmN)}) no coinciden con el odómetro (${fmt(od)}).`); }
+    (pl.licencias || []).forEach(L => { if (r.sf && r.lf && L.d && L.h && r.sf <= L.h && r.lf >= L.d) warns.push(`Viaje ${r.n}: coincide con ${String(L.tipo || 'licencia').toLowerCase()} del ${dmy(L.d)} al ${dmy(L.h)}.`); });
     const prev = v[i - 1];
     if (prev && prev.l && r.s && (r.full && prev.full ? r.s < prev.l : r.sf < prev.lf)) warns.push(`Viaje ${r.n}: empieza antes de que termine el viaje ${prev.n}.`);
     // km al 100%: proporción del tiempo de viaje en sábado desde las 13, domingo o feriado nacional
@@ -124,25 +131,45 @@ function calc(pl, chofer, fer) {
     r.permAuto = auto;
     r.permC = blank(r.perm) ? auto : num(r.perm);
     r.cruC = Math.max(0, Math.round(num(r.cruces)));
+    if (r.cruC > 2) warns.push(`Viaje ${r.n}: ${r.cruC} cruces de frontera en un solo viaje, revisar.`);
+    if (r.cruTF && !r.cruC) warns.push(`Viaje ${r.n}: marcado como cruce por Chile/Tierra del Fuego pero sin cruces cargados.`);
   });
+  const anio = pl.periodo && pl.periodo.slice(0, 4);
+  if (v.length && anio && ![...fer].some(f => String(f).startsWith(anio))) warns.push(`No hay feriados nacionales de ${anio} cargados: el recargo del 100% solo se calculó por sábados y domingos. Cargalos en Menú › Feriados nacionales.`);
   if (!base && v.length) warns.push('El chofer no tiene cargada su residencia habitual: la permanencia fuera de residencia se calcula sin descontar los regresos a casa.');
   const T = {viajes: v.length, km: 0, km100: 0, viat: 0, cd: 0, perm: 0, cru: 0, diasTrab};
   v.forEach(r => { T.km += r.kmN; T.km100 += r.km100C; T.viat += r.viat; T.cd += r.cdC; T.perm += r.permC; T.cru += r.cruC; });
   return {rows: v, T, warns};
 }
+// conceptos a liquidar: [etiqueta, importe, carácter, clave, cantidad, unidad]
+const CONC = [
+  ['km', 'Adicional por km recorrido (32.2)', 'Remunerativo', 'km'],
+  ['km100', 'Recargo 100% km sáb./dom./feriado (32.2)', 'Remunerativo', 'km'],
+  ['viat', 'Viático por km, mín. 350 km/día (32.3)', 'No remunerativo (art. 39)', 'km'],
+  ['cd', 'Control de descarga, 1 jornal (35)', 'Remunerativo', 'jornales'],
+  ['permA', 'Permanencia f/residencia: viáticos (32.5 a)', 'No remunerativo (art. 39)', 'días'],
+  ['permB', 'Simple presencia (32.5 b)', 'Remunerativo', 'días'],
+  ['cru', 'Cruce de frontera (38.1)', 'No remunerativo (art. 39)', 'cruces']
+];
 function valuar(c, S0, div) {
-  const J = S0 / (div || 24);
+  const J = S0 / (div || 24), T = c.T || {};
   let permA = 0, permB = 0, cru = 0;
-  c.rows.forEach(r => { const f = r.sur ? 1.2 : 1; permA += r.permC * P_VIAT * S0 * f; permB += r.permC * P_SP * S0 * f; cru += r.cruC * (r.cruTF ? P_CRU_TF : P_CRU) * S0; });
-  return [
-    ['Adicional por km recorrido (32.2)', c.T.km * R_KM * S0, 'Remunerativo'],
-    ['Recargo 100% km sáb./dom./feriado (32.2)', c.T.km100 * R_KM * S0, 'Remunerativo'],
-    ['Viático por km, mín. 350 km/día (32.3)', c.T.viat * R_KM * S0, 'No remunerativo (art. 39)'],
-    ['Control de descarga, 1 jornal (35)', c.T.cd * J, 'Remunerativo'],
-    ['Permanencia f/residencia: viáticos (32.5 a)', permA, 'No remunerativo (art. 39)'],
-    ['Simple presencia (32.5 b)', permB, 'Remunerativo'],
-    ['Cruce de frontera (38.1)', cru, 'No remunerativo (art. 39)']
-  ];
+  (c.rows || []).forEach(r => { const f = r.sur ? 1.2 : 1; permA += r.permC * P_VIAT * S0 * f; permB += r.permC * P_SP * S0 * f; cru += r.cruC * (r.cruTF ? P_CRU_TF : P_CRU) * S0; });
+  const imp = {km: T.km * R_KM * S0, km100: T.km100 * R_KM * S0, viat: T.viat * R_KM * S0, cd: T.cd * J, permA, permB, cru};
+  const cant = {km: T.km, km100: T.km100, viat: T.viat, cd: T.cd, permA: T.perm, permB: T.perm, cru: T.cru};
+  return CONC.map(([k, lab, car, u]) => [lab, imp[k], car, k, cant[k], u]);
+}
+// escala salarial del estudio por período y categoría; si el mes no tiene valores, rige la última cargada
+function escalaDe(p) {
+  const E = S.estudio.escalas || {};
+  const ps = Object.keys(E).filter(x => x <= p && Object.values(E[x] || {}).some(v => num(v) > 0)).sort();
+  const desde = ps.pop();
+  return {vals: desde ? E[desde] : {}, desde};
+}
+const catDe = c => (c && c.categoria) || CLD;
+function salarioDe(c, p) {
+  const v = escalaDe(p).vals, cld = num(v[CLD]);
+  return S.estudio.baseKm === 'categoria' ? (num(v[catDe(c)]) || cld) : cld;
 }
 
 /* ---------- estado de navegación ---------- */
@@ -204,6 +231,8 @@ function vEmpresa(first) {
   <label for="eDom">Domicilio (opcional)</label><input id="eDom" name="dom" value="${esc(e.dom)}">
   <label for="eEst">Email del estudio contable</label><input id="eEst" name="estudioEmail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="email" value="${esc(e.estudioEmail || S.estudioEmail || '')}" placeholder="estudio@ejemplo.com">
   <div class="hint">A este correo se envía la planilla de cada mes.</div>
+  <label for="eDia">Día del mes siguiente para enviar la planilla al estudio</label><input id="eDia" name="diaEntrega" inputmode="numeric" value="${esc(e.diaEntrega || DIA_ENTREGA)}">
+  <div class="hint">Lo acuerda el estudio. Desde el día 1 la app te recuerda cerrar y enviar el mes anterior.</div>
   <label for="eMio">Mi email (opcional, para mandarme una copia)</label><input id="eMio" name="miEmail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="email" value="${esc(e.miEmail || '')}">
   <div class="btns"><button class="btn pri" type="submit">Guardar</button></div></form>
   ${first ? '<p class="mut">Podés cambiar estos datos cuando quieras desde el menú.</p>' : ''}</main>`;
@@ -220,21 +249,35 @@ function vHome() {
   }).join('');
   const done = act.filter(c => { const p = getPl(per, c.id); return p && p.estado === 'cerrada'; }).length;
   const hoy = new Date(), cur = hoy.getFullYear() + '-' + pad(hoy.getMonth() + 1), prevP = perShift(cur, -1);
-  const atras = estadoMeses().filter(m => m.pendiente && m.per < cur);
+  // recordatorio de cierre: desde el día 1, el mes anterior hasta que se envíe
+  const [cy, cm] = cur.split('-').map(Number), iniCur = new Date(cy, cm - 1, 1).getTime();
+  const prevConViajes = act.some(c => { const p = getPl(prevP, c.id); return p && p.viajes.length; });
+  const recPrev = act.length && !S.envios[prevP] && (prevConViajes || (e.alta && e.alta < iniCur)) ? vencEnvio(prevP) : null;
+  const atras = estadoMeses().filter(m => m.pendiente && m.per < cur && !(recPrev && m.per === prevP));
+  const sinViajes = per <= cur ? act.filter(c => { const p = getPl(per, c.id); return !p || !p.viajes.length; }) : [];
+  const sinFirma = {}; Object.values(S.planillas).forEach(p => { const c = chof(p.cid); if (c && c.activo !== false && p.estado === 'cerrada' && p.viajes.length && S.envios[p.periodo] && !p.firmada) sinFirma[p.periodo] = (sinFirma[p.periodo] || 0) + 1; });
+  const venc = vencEnvio(per), vencido = !S.envios[per] && Date.now() > venc;
   const old = !S.ultimoBackup || (Date.now() - S.ultimoBackup) > 30 * 864e5;
   return topbar(e.razon, 'CUIT ' + e.cuit, '', true) + perBar() + `<main>
   ${installBanner()}
   ${old ? `<div class="card warns"><b>Hacé una copia de seguridad.</b> <span class="mut">Los datos están solo en este celular.</span><div class="btns"><button class="btn" data-a="backup">Exportar copia</button></div></div>` : ''}
+  ${recPrev ? `<div class="card warns" style="border-left-color:${Date.now() > recPrev ? 'var(--bad)' : 'var(--org)'}"><b>Cerrá y enviá ${esc(perLabel(prevP))} al estudio.</b> <span class="mut">${Date.now() > recPrev ? `<b style="color:var(--bad)">Venció el ${dmyD(recPrev)}.</b>` : `Fecha límite: ${dmyD(recPrev)}.`} El estudio la necesita para liquidar los sueldos.</span>${per !== prevP ? `<div class="btns"><button class="btn org" data-a="goper" data-p="${esc(prevP)}">Ir a ${esc(perLabel(prevP))}</button></div>` : ''}</div>` : ''}
+  ${Object.keys(sinFirma).length ? `<div class="card warns"><b>Planillas enviadas que faltan firmar:</b> ${Object.keys(sinFirma).sort().map(p => `${esc(perLabel(p))} (${sinFirma[p]})`).join(', ')}. <span class="mut">Entrá a cada chofer, imprimí el PDF, firmen los dos y registralo en "Firma de la planilla".</span></div>` : ''}
   ${atras.length ? `<div class="card warns"><b>${atras.length === 1 ? 'Falta enviar ' + esc(perLabel(atras[0].per)) : 'Tenés ' + atras.length + ' meses sin enviar'} al estudio.</b><div class="btns"><button class="btn org" data-a="mis">Ver mis planillas</button></div></div>` : ''}
   <div class="btns" style="margin-top:0"><button class="btn" data-a="mis">Mis planillas y envíos</button></div>
   <h3>Choferes (${act.length})</h3>
   <div class="list">${items || '<div class="empty">Primer paso: cargá a tus choferes con el botón de abajo.<br>Después tocá el nombre del chofer para cargar sus viajes.</div>'}</div>
   <div class="btns"><button class="btn ${act.length ? '' : 'pri'}" data-a="new-chofer">+ Agregar chofer</button>${act.length ? '' : '<button class="btn" data-a="nom-imp">Importar nómina desde Excel</button>'}</div>
-  <div class="card" style="margin-top:16px"><b>Enviar ${esc(perLabel(per))} al estudio</b><div class="mut">${done} de ${act.length} planillas cerradas. Se arma un Excel con todas las planillas del mes${mailEstudio() ? ' para ' + esc(mailEstudio()) : ''}.</div>
+  <div class="card" style="margin-top:16px"><b>Enviar ${esc(perLabel(per))} al estudio</b><div class="mut" style="${vencido ? 'color:var(--bad);font-weight:600' : ''}">${S.envios[per] ? '' : (vencido ? 'Venció el ' : 'Fecha límite: ') + dmyD(venc) + '. '}${done} de ${act.length} planillas cerradas. Se arma un Excel con todas las planillas del mes${mailEstudio() ? ' para ' + esc(mailEstudio()) : ''}.</div>
+  ${sinViajes.length && act.length ? `<div class="mut" style="margin-top:6px;color:var(--warn)">Sin viajes cargados: ${sinViajes.map(c => esc(c.nombre)).join(', ')}. Si no viajaron este mes, está bien; si viajaron, cargá sus viajes antes de enviar.</div>` : ''}
   ${S.envios[per] ? `<div class="mut" style="color:var(--ok)">✓ Enviado el ${esc(new Date(S.envios[per]).toLocaleString('es-AR'))}</div>` : ''}
   <div class="btns"><button class="btn org" data-a="export" ${act.length ? '' : 'disabled'}>${S.envios[per] ? 'Reenviar / enviar copia' : 'Enviar al estudio'}</button><button class="btn" data-a="print-all" ${act.length ? '' : 'disabled'}>PDF para imprimir</button></div></div></main>`;
 }
 
+function vencEnvio(p) { // fecha límite para enviar el período p al estudio
+  const [y, m] = p.split('-').map(Number); return new Date(y, m, Math.round(num(S.empresa && S.empresa.diaEntrega)) || DIA_ENTREGA, 23, 59);
+}
+const dmyD = d => pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear();
 function estadoMeses() {
   const act = S.choferes.filter(c => c.activo !== false), pers = new Set(Object.keys(S.envios || {}));
   Object.values(S.planillas).forEach(p => { if (p.viajes && p.viajes.length) pers.add(p.periodo); });
@@ -317,10 +360,35 @@ function vPlanilla() {
     <form id="fPl"><div class="g2"><div><label for="pNum">N° de planilla (rubricada)</label><input id="pNum" name="numero" value="${esc(pl.numero)}" ${closed ? 'disabled' : ''}></div>
     <div><label for="pPat">Patente del camión</label><input id="pPat" name="patente" value="${esc(pl.patente)}" style="text-transform:uppercase" ${closed ? 'disabled' : ''}></div></div>
     ${closed ? '' : '<div class="btns"><button class="btn" type="submit">Guardar datos</button><button class="btn" type="button" data-a="edit-chofer" data-id="' + esc(c.id) + '">Editar chofer</button></div>'}</form></details>
+  ${licHtml(pl, closed)}
+  ${closed ? firmaHtml(pl) : ''}
   <div class="btns">${closed ? '<button class="btn" data-a="reopen">Reabrir planilla</button>' : `<button class="btn pri" data-a="close" ${r.rows.length ? '' : 'disabled'}>Validar y cerrar el mes</button>`}<button class="btn" data-a="print-one" ${r.rows.length ? '' : 'disabled'}>PDF para firmar</button></div>
   </main>${closed ? '' : '<button class="btn org fab" data-a="new-trip" aria-label="Agregar viaje">+ Viaje</button>'}`;
 }
 
+const TIPOS_LIC = ['Vacaciones', 'Enfermedad', 'Accidente de trabajo', 'Otra licencia'];
+function licHtml(pl, closed) {
+  const L = pl.licencias || [];
+  return `<details class="card"${L.length ? ' open' : ''}><summary>Licencias y vacaciones del mes (${L.length})</summary>
+  <div class="mut">Cargá los días que el chofer no trabajó. La app avisa si hay un viaje en esas fechas y el estudio los ve para liquidar.</div>
+  ${L.length ? `<ul style="margin:8px 0 0;padding-left:18px">${L.map((x, i) => `<li>${esc(x.tipo)}: del ${dmy(x.d)} al ${dmy(x.h)} (${diasLic(x, pl.periodo)} día${diasLic(x, pl.periodo) === 1 ? '' : 's'} en el mes)${closed ? '' : ` <button class="btn" style="min-height:32px;padding:0 10px" data-a="lic-del" data-i="${i}">Quitar</button>`}</li>`).join('')}</ul>` : ''}
+  ${closed ? '' : `<form id="fLic"><div class="g2"><div><label for="lD">Desde</label><input type="date" id="lD" name="d" required></div><div><label for="lH">Hasta</label><input type="date" id="lH" name="h" required></div></div>
+  <label for="lT">Tipo</label><select id="lT" name="tipo">${TIPOS_LIC.map(t => `<option>${t}</option>`).join('')}</select>
+  <div class="btns"><button class="btn" type="submit">+ Agregar licencia</button></div></form>`}</details>`;
+}
+function diasLic(x, p) { // días de la licencia dentro del período
+  if (!x.d || !x.h || !p) return 0;
+  const [y, m] = p.split('-').map(Number), a = new Date(Math.max(parse(x.d), new Date(y, m - 1, 1))), b = new Date(Math.min(parse(x.h), new Date(y, m, 0)));
+  return b >= a ? Math.round((b - a) / 864e5) + 1 : 0;
+}
+function firmaHtml(pl) {
+  return `<div class="card" style="border-color:${pl.firmada ? 'var(--ok)' : 'var(--org)'}"><b>Firma de la planilla</b>
+  <div class="mut">Imprimí el PDF por duplicado, que firmen empleador y chofer, y entregale una copia firmada al chofer (art. 37 del convenio).</div>
+  <form id="fFirma"><label for="fFec">Fecha en que firmaron empleador y chofer</label><input type="date" id="fFec" name="firmada" value="${esc(pl.firmada)}">
+  <div class="tog"><span>Le entregué al chofer su copia firmada</span><input type="checkbox" name="duplicado" ${pl.duplicado ? 'checked' : ''}></div>
+  <div class="btns"><button class="btn pri" type="submit">Guardar firma</button><button class="btn org" type="button" data-a="firma-env">Enviar foto al estudio</button></div>
+  <div class="hint">${pl.firmaEnv ? `✓ Hoja firmada enviada el ${esc(fh(pl.firmaEnv))}.` : 'Sacale una foto clara a cada hoja firmada (o escaneala) y mandala al estudio con el botón naranja.'}</div></form></div>`;
+}
 function tablaHtml(r, closed) {
   return `<div class="card scroll"><table class="t grid"><thead><tr><th>Sale</th><th>Sale de</th><th>Llega</th><th>Llega a</th><th>Km</th><th>Km 100%</th><th>Viát. km</th><th>C. desc.</th><th>S. pres.</th><th>Perm.</th><th>Cruce</th></tr></thead><tbody>
   ${r.rows.map(t => `<tr data-a="${closed ? 'noop' : 'edit-trip'}" data-id="${esc(t.id)}"><td>${dmy(t.sf).slice(0, 5)} ${esc(t.sh)}</td><td>${esc(t.sd)}</td><td>${dmy(t.lf).slice(0, 5)} ${esc(t.lh)}</td><td>${esc(t.la)}</td><td>${fmt(t.kmN)}</td><td>${fmt(t.km100C)}</td><td>${fmt(t.viat)}</td><td>${t.cdC}</td><td>${t.permC}</td><td>${t.permC}</td><td>${t.cruC}</td></tr>`).join('')}
@@ -363,33 +431,49 @@ function vAjustes() {
 }
 
 /* ---------- modo estudio ---------- */
+const firmaChip = pl => pl.firmada ? `<span class="chip ok">Firmada ${esc(dmy(pl.firmada).slice(0, 5))}</span>` : pl.estado === 'cerrada' ? '<span class="chip no">Sin firma</span>' : '';
 function vEstudio() {
   const imps = Object.values(S.estudio.imports).filter(x => x.periodo === per);
-  const sal = S.estudio.salarios[per] || '';
-  const rows = [];
-  imps.forEach(im => im.choferes.forEach(c => { const pl = im.planillas[plKey(per, c.id)]; if (!pl || !pl.viajes.length) return; rows.push({im, c, pl, r: calc(pl, c, new Set(im.feriados || S.feriados))}); }));
-  const tr = rows.map((x, i) => `<tr data-a="ver" data-i="${i}" style="cursor:pointer"><td><b>${esc(x.c.nombre)}</b><br><span class="mut">${esc(x.im.empresa.razon)}</span></td><td>${x.r.T.viajes}</td><td>${fmt(x.r.T.km)}</td><td>${fmt(x.r.T.km100)}</td><td>${fmt(x.r.T.viat)}</td><td>${x.r.T.cd}</td><td>${x.r.T.perm}</td><td>${x.r.T.cru}</td><td>${x.pl.estado === 'cerrada' ? '<span class="chip ok">Cerrada</span>' : '<span class="chip wa">Abierta</span>'}${x.r.warns.length ? ` <span class="chip wa">${x.r.warns.length} avisos</span>` : ''}</td></tr>`).join('');
+  const rows = [], sinV = [];
+  imps.forEach(im => {
+    im.choferes.forEach(c => { const pl = im.planillas[plKey(per, c.id)]; if (!pl || !pl.viajes.length) { if (c.activo !== false) sinV.push(c.nombre + ' (' + im.empresa.razon + ')'); return; } rows.push({im, c, pl, r: calc(pl, c, new Set(im.feriados || S.feriados))}); });
+  });
+  const tr = rows.map((x, i) => `<tr data-a="ver" data-i="${i}" style="cursor:pointer"><td><b>${esc(x.c.nombre)}</b><br><span class="mut">${esc(x.im.empresa.razon)} · ${esc(catDe(x.c))}</span></td><td>${x.r.T.viajes}</td><td>${fmt(x.r.T.km)}</td><td>${fmt(x.r.T.km100)}</td><td>${fmt(x.r.T.viat)}</td><td>${x.r.T.cd}</td><td>${x.r.T.perm}</td><td>${x.r.T.cru}</td><td>${x.pl.estado === 'cerrada' ? '<span class="chip ok">Cerrada</span>' : '<span class="chip wa">Abierta</span>'}${x.r.warns.length ? ` <span class="chip wa">${x.r.warns.length} avisos</span>` : ''} ${firmaChip(x.pl)}</td></tr>`).join('');
   view.rows = rows;
+  const esc0 = escalaDe(per), own = S.estudio.escalas[per] || {};
+  const cats = [...new Set([CLD].concat(rows.map(x => catDe(x.c)), Object.keys(own)))];
+  const heredada = esc0.desde && esc0.desde !== per;
+  const cods = S.estudio.codigos;
   return topbar('Estudio contable', 'Control de planillas de km', '', true) + perBar() + `<main>
   <div class="card"><b>Importar planillas de los empleadores</b><div class="mut">Elegí uno o varios Excel recibidos (Planilla_km_CUIT_AAAA-MM.xlsx).</div>
   <div class="btns"><button class="btn pri" data-a="import">Importar Excel</button></div></div>
-  <div class="card"><label for="sal">Salario básico mensual Conductor Larga Distancia de ${esc(perLabel(per))}</label><input id="sal" inputmode="decimal" value="${esc(sal)}" placeholder="Ej.: 1250000">
-  <div class="hint">Se usa para valorizar los adicionales. Jornal = salario / ${S.estudio.divisor} (art. 42). Verificá la escala vigente.</div></div>
+  <div class="card"><b>Escala salarial de ${esc(perLabel(per))}</b>
+  <div class="mut">${heredada ? `Rige la escala cargada en ${esc(perLabel(esc0.desde))}. Si hubo acuerdo nuevo, cargá los valores de este mes.` : esc0.desde ? 'Valores cargados para este mes.' : 'Cargá el básico mensual de cada categoría. Los meses siguientes la toman sola hasta que cargues otra.'}</div>
+  ${cats.map((ct, i) => `<label for="esc${i}">${esc(ct)}</label><input id="esc${i}" data-cat="${esc(ct)}" inputmode="decimal" value="${esc(own[ct] || '')}" placeholder="${esc0.vals[ct] ? esc(esc0.vals[ct]) + ' (de ' + esc(perLabel(esc0.desde)) + ')' : 'Básico mensual'}">`).join('')}
+  <label for="baseKm">Básico para valorizar los adicionales</label><select id="baseKm"><option value="cld" ${S.estudio.baseKm === 'cld' ? 'selected' : ''}>El de Conductor larga distancia para todos</option><option value="categoria" ${S.estudio.baseKm === 'categoria' ? 'selected' : ''}>El de la categoría de cada chofer</option></select>
+  <div class="hint">Jornal = básico / ${S.estudio.divisor} (art. 42). Confirmá en el convenio cuál básico corresponde y verificá la escala vigente.</div></div>
+  <details class="card"><summary>Códigos de concepto de tu sistema de sueldos (opcional)</summary>
+  <div class="mut">Si los cargás, salen en la hoja Novedades del resumen para importar o tipear directo.</div>
+  ${CONC.map(([k, lab]) => `<label for="cod_${k}">${esc(lab)}</label><input id="cod_${k}" data-cod="${k}" value="${esc(cods[k] || '')}" placeholder="Código">`).join('')}
+  <label for="cod_lic">Licencias y vacaciones (informativo)</label><input id="cod_lic" data-cod="lic" value="${esc(cods.lic || '')}" placeholder="Código"></details>
   <h3>Planillas recibidas de ${esc(perLabel(per))} (${rows.length})</h3>
+  ${sinV.length ? `<div class="card warns"><b>Choferes sin viajes en el mes:</b> ${sinV.map(esc).join(', ')}. <span class="mut">Confirmar con el cliente que no viajaron.</span></div>` : ''}
   ${rows.length ? `<div class="card scroll"><table class="t"><thead><tr><th>Chofer</th><th>Viajes</th><th>Km</th><th>Km 100%</th><th>Viát. km</th><th>C. desc.</th><th>Días f/res.</th><th>Cruces</th><th>Estado</th></tr></thead><tbody>${tr}</tbody></table></div>
-  <div class="btns"><button class="btn org" data-a="export-est">Descargar resumen para liquidar</button><button class="btn" data-a="print-est">PDF de todas</button></div>` : '<div class="empty">Todavía no importaste planillas de este mes.</div>'}
+  <div class="btns"><button class="btn org" data-a="export-est">Descargar resumen y novedades para liquidar</button><button class="btn" data-a="print-est">PDF de todas</button></div>` : '<div class="empty">Todavía no importaste planillas de este mes.</div>'}
   </main>`;
 }
 function vVerImport() {
   const x = view.rows && view.rows[view.i]; if (!x) return vEstudio();
-  const S0 = num(S.estudio.salarios[per]);
+  const S0 = salarioDe(x.c, per);
   const val = S0 ? valuar(x.r, S0, S.estudio.divisor) : null;
   const tot = val ? val.reduce((a, b) => a + b[1], 0) : 0;
   return topbar(x.c.nombre, x.im.empresa.razon + ' · CUIL ' + (x.c.cuil || '-'), 'home') + `<main>
   <div class="odo"><div><b>${fmt(x.r.T.km)}</b><span>Km recorridos</span></div><div><b>${fmt(x.r.T.km100)}</b><span>Km al 100%</span></div><div><b>${fmt(x.r.T.viat)}</b><span>Viático km</span></div>
   <div class="alt"><b>${x.r.T.cd}</b><span>Control descarga</span></div><div class="alt"><b>${x.r.T.perm}</b><span>Días f/residencia</span></div><div class="alt"><b>${x.r.T.cru}</b><span>Cruces frontera</span></div></div>
   ${x.r.warns.length ? `<div class="card warns"><b>Avisos</b><ul style="margin:6px 0 0;padding-left:18px">${x.r.warns.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
-  <div class="card scroll"><b>Valorización estimada</b>${val ? `<table class="t" style="margin-top:6px"><tbody>${val.map(v => `<tr><td>${esc(v[0])}<br><span class="mut">${esc(v[2])}</span></td><td>${money(v[1])}</td></tr>`).join('')}<tr><td><b>Total</b></td><td><b>${money(tot)}</b></td></tr></tbody></table><div class="hint">Antigüedad (32.4) no incluida: se calcula sobre los rubros remunerativos en la liquidación.</div>` : '<div class="mut">Cargá el salario básico del período en la pantalla anterior.</div>'}</div>
+  <div class="card scroll"><b>Valorización estimada</b>${val ? `<table class="t" style="margin-top:6px"><tbody>${val.map(v => `<tr><td>${esc(v[0])}<br><span class="mut">${esc(v[2])}</span></td><td>${money(v[1])}</td></tr>`).join('')}<tr><td><b>Total</b></td><td><b>${money(tot)}</b></td></tr></tbody></table><div class="hint">Antigüedad (32.4) no incluida: se calcula sobre los rubros remunerativos en la liquidación.</div>` : '<div class="mut">Cargá la escala salarial del período en la pantalla anterior.</div>'}</div>
+  <div class="card"><b>Firma:</b> ${x.pl.firmada ? `firmada el ${esc(dmy(x.pl.firmada))}${x.pl.duplicado ? ', duplicado entregado al chofer' : ', sin informar entrega del duplicado'}${x.pl.firmaEnv ? '. El cliente informó el envío de la hoja firmada.' : '.'}` : 'el cliente todavía no informó la firma.'}
+  ${(x.pl.licencias || []).length ? `<div style="margin-top:6px"><b>Licencias:</b> ${x.pl.licencias.map(L => `${esc(L.tipo)} del ${dmy(L.d)} al ${dmy(L.h)} (${diasLic(L, per)} días)`).join('; ')}</div>` : ''}</div>
   <div class="card scroll"><b>Viajes</b><table class="t" style="margin-top:6px"><thead><tr><th>Sale</th><th>Llega</th><th>Km</th><th>100%</th><th>Viát.</th><th>CD</th><th>Perm.</th><th>Cruce</th></tr></thead><tbody>
   ${x.r.rows.map(t => `<tr><td>${dmy(t.sf)} ${esc(t.sh)}<br><span class="mut">${esc(t.sd)}</span></td><td>${dmy(t.lf)} ${esc(t.lh)}<br><span class="mut">${esc(t.la)}</span></td><td>${fmt(t.kmN)}</td><td>${fmt(t.km100C)}</td><td>${fmt(t.viat)}</td><td>${t.cdC}</td><td>${t.permC}</td><td>${t.cruC}</td></tr>`).join('')}</tbody></table></div>
   <div class="btns"><button class="btn" data-a="print-ver">PDF para firmar</button></div></main>`;
@@ -483,6 +567,10 @@ async function excelEmpleador(items, extra) {
     const tr = xlPlanilla(wb, names[i], e, x.c, x.pl, x.r), sh = `'${names[i].replace(/'/g, "''")}'`, row = rs.getRow(start + 1 + i), T = x.r.T;
     [[5, 'G', T.km], [6, 'H', T.km100], [7, 'I', T.viat], [8, 'J', T.cd], [9, 'K', T.perm], [10, 'M', T.cru]].forEach(([k, L, v]) => { row.getCell(k).value = {formula: `${sh}!${L}${tr}`, result: v}; row.getCell(k).numFmt = '#,##0'; });
   });
+  const sinV = S.choferes.filter(c => c.activo !== false && !items.some(x => x.c.id === c.id));
+  if (sinV.length) { rs.addRow([]); rs.addRow(['Choferes sin viajes en el mes: ' + sinV.map(c => c.nombre).join(', ')]).font = {italic: true}; }
+  const lic = items.filter(x => (x.pl.licencias || []).length);
+  if (lic.length) { rs.addRow([]); rs.addRow(['Licencias y vacaciones informadas']).font = {bold: true}; lic.forEach(x => x.pl.licencias.forEach(L => rs.addRow([x.c.nombre, L.tipo, 'del ' + dmy(L.d) + ' al ' + dmy(L.h), diasLic(L, per) + ' días en el mes']))); }
   xlDatos(wb, extra);
   return xlBlob(wb);
 }
@@ -580,6 +668,18 @@ function sendSheet(m, canFile) {
 }
 async function copiar(txt) { try { await navigator.clipboard.writeText(txt); toast('Copiado'); } catch (e) { toast('No se pudo copiar: mantené apretado el texto para copiarlo.'); } }
 function bajar(blob, name) { const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); }
+function enviarFirma() {
+  const c = chof(view.id), pl = getPl(per, view.id), e = S.empresa;
+  pickFile('image/*,application/pdf', true, async files => {
+    if (!files.length) return;
+    const titulo = `Planilla FIRMADA - ${e.razon} - CUIT ${e.cuit} - ${perLabel(per)} - ${c.nombre}`;
+    if (navigator.canShare && navigator.canShare({files})) {
+      try { await navigator.share({files, title: titulo, text: titulo + (mailEstudio() ? '. Para: ' + mailEstudio() : '')}); }
+      catch (err) { if (err && err.name === 'AbortError') return; toast('No se pudo compartir. Mandá la foto por mail al estudio.'); return; }
+      confirmBox('¿Pudiste enviar la hoja firmada al estudio?', 'Sí, la envié', () => { pl.firmaEnv = Date.now(); if (!pl.firmada) pl.firmada = ymd(new Date()); save(); render(); toast('Envío de la hoja firmada registrado'); });
+    } else { copiar(titulo); toast('Este equipo no permite compartir archivos: mandá la foto por mail al estudio con este asunto (ya copiado).'); }
+  });
+}
 async function enviar(modo) {
   if (!pendiente) return;
   const fl = () => pendiente.files.map(f => new File([f.blob], f.name, {type: f.blob.type})), bajarTodo = () => pendiente.files.forEach((f, i) => setTimeout(() => bajar(f.blob, f.name), i * 400)), name = pendiente.name, e = S.empresa, inp = $('#sendMail'), m = (inp && inp.value.trim()) || mailEstudio();
@@ -619,18 +719,31 @@ async function exportEstudio() {
   const rows = view.rows || []; if (!rows.length) return;
   try {
     await needLibs(false);
-    const S0 = num(S.estudio.salarios[per]), wb = new ExcelJS.Workbook(), rs = wb.addWorksheet('Resumen', {pageSetup: {orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0}});
+    const r2 = n => Math.round(n * 100) / 100, div = S.estudio.divisor, cods = S.estudio.codigos, E = escalaDe(per);
+    const wb = new ExcelJS.Workbook(), rs = wb.addWorksheet('Resumen', {pageSetup: {orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0}});
     rs.addRow(['Resumen planillas de km - ' + perLabel(per)]).font = {bold: true, size: 13};
-    rs.addRow(S0 ? ['Salario básico CLD', S0, 'Divisor jornal', S.estudio.divisor] : ['Sin salario cargado: no se valoriza']); rs.addRow([]);
-    const vh = S0 ? valuar({rows: [], T: {}}, 1, 1).map(v => v[0] + ' $') : [];
-    xlTabla(rs, ['Empleador', 'CUIT', 'Chofer', 'CUIL', 'Patente', 'Estado', 'Viajes', 'Km recorridos', 'Km al 100%', 'Viático km', 'Control descarga', 'Días f/residencia', 'Cruces frontera', 'Avisos'].concat(vh, S0 ? ['Total $'] : []),
-      rows.map(x => { const T = x.r.T, row = [x.im.empresa.razon, x.im.empresa.cuit, x.c.nombre, x.c.cuil || '', x.pl.patente || x.c.patente || '', x.pl.estado === 'cerrada' ? 'Cerrada' : 'Abierta', T.viajes, T.km, T.km100, T.viat, T.cd, T.perm, T.cru, x.r.warns.join(' | ')];
-        if (S0) { const v = valuar(x.r, S0, S.estudio.divisor).map(z => Math.round(z[1] * 100) / 100); row.push(...v, Math.round(v.reduce((p, q) => p + q, 0) * 100) / 100); } return row; }),
-      [26, 15, 26, 15, 10, 9, 7, 10, 10, 10, 10, 10, 9, 30].concat(vh.map(() => 14), S0 ? [14] : []));
-    const used = new Set(['resumen']);
+    rs.addRow([E.desde ? `Escala de ${perLabel(E.desde)} · básico usado: ${S.estudio.baseKm === 'categoria' ? 'el de la categoría de cada chofer' : CLD + ' para todos'} · jornal = básico / ${div}` : 'Sin escala cargada: no se valoriza']); rs.addRow([]);
+    const vh = CONC.map(c => c[1] + ' $');
+    xlTabla(rs, ['Empleador', 'CUIT', 'Chofer', 'CUIL', 'Categoría', 'Patente', 'Estado', 'Firmada', 'Duplicado entregado', 'Viajes', 'Km recorridos', 'Km al 100%', 'Viático km', 'Control descarga', 'Días f/residencia', 'Cruces frontera', 'Avisos', 'Básico usado $'].concat(vh, ['Total $']),
+      rows.map(x => { const T = x.r.T, S0 = salarioDe(x.c, per), row = [x.im.empresa.razon, x.im.empresa.cuit, x.c.nombre, x.c.cuil || '', catDe(x.c), x.pl.patente || x.c.patente || '', x.pl.estado === 'cerrada' ? 'Cerrada' : 'Abierta', x.pl.firmada ? dmy(x.pl.firmada) : 'No', x.pl.duplicado ? 'Sí' : 'No', T.viajes, T.km, T.km100, T.viat, T.cd, T.perm, T.cru, x.r.warns.join(' | '), S0 || ''];
+        const v = S0 ? valuar(x.r, S0, div).map(z => r2(z[1])) : CONC.map(() => ''); row.push(...v, S0 ? r2(v.reduce((p, q) => p + q, 0)) : ''); return row; }),
+      [24, 14, 24, 14, 18, 9, 9, 10, 10, 7, 10, 10, 10, 10, 10, 9, 30, 13].concat(vh.map(() => 14), [14]));
+    // novedades: una fila por chofer y concepto, lista para cargar en el sistema de sueldos
+    const nv = wb.addWorksheet('Novedades', {pageSetup: {orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0}});
+    nv.addRow(['Novedades para liquidar - ' + perLabel(per) + ' (una fila por chofer y concepto; solo conceptos con cantidad)']).font = {bold: true, size: 12}; nv.addRow([]);
+    const nrows = [];
+    rows.forEach(x => {
+      const S0 = salarioDe(x.c, per), base = [x.im.empresa.razon, x.im.empresa.cuit, x.c.nombre, x.c.cuil || '', catDe(x.c)];
+      valuar(x.r, S0 || 0, div).forEach(([lab, imp, car, k, cant, u]) => { if (cant) nrows.push(base.concat([cods[k] || '', lab, r2(cant), u, S0 || '', S0 ? r2(imp) : '', car.startsWith('No') ? 'NR' : 'R'])); });
+      (x.pl.licencias || []).forEach(L => nrows.push(base.concat([cods.lic || '', `${L.tipo} del ${dmy(L.d)} al ${dmy(L.h)}`, diasLic(L, per), 'días', '', '', ''])));
+    });
+    xlTabla(nv, ['Empleador', 'CUIT', 'Chofer', 'CUIL', 'Categoría', 'Código', 'Concepto', 'Cantidad', 'Unidad', 'Básico $', 'Importe $', 'R / NR'], nrows, [24, 14, 24, 14, 18, 10, 40, 10, 9, 13, 13, 7]);
+    nv.addRow([]); nv.addRow(['R = remunerativo, NR = no remunerativo según el convenio (art. 39). Tratamiento ante ARCA y códigos LSD: confirmar por cliente. Antigüedad (32.4) no incluida.']).font = {italic: true, size: 9};
+    nv.autoFilter = {from: {row: 3, column: 1}, to: {row: 3, column: 12}};
+    const used = new Set(['resumen', 'novedades']);
     rows.forEach(x => xlPlanilla(wb, xlName(x.c.nombre + ' ' + (x.im.empresa.razon || ''), used), x.im.empresa, x.c, x.pl, x.r));
     shareOrDownload(await xlBlob(wb), `Resumen_km_${per}.xlsx`);
-  } catch (e) { toast('No se pudo generar el Excel.'); }
+  } catch (e) { console.error(e); toast('No se pudo generar el Excel.'); }
 }
 
 /* ---------- importar nómina ---------- */
@@ -752,6 +865,8 @@ document.addEventListener('click', ev => {
       const doIt = () => { pl.estado = 'cerrada'; pl.cerradaTs = Date.now(); save(); render(); toast('Planilla cerrada'); };
       confirmBox(r.warns.length ? `¿Cerrar la planilla de ${perLabel(per)}? ${r.warns.length > 1 ? `Los ${r.warns.length} avisos no impiden` : 'El aviso no impide'} cerrar: van en el Excel para que el estudio los revise.` : `¿Cerrar la planilla de ${perLabel(per)}? Después podés reabrirla si hace falta.`, 'Cerrar', doIt);
       break; }
+    case 'lic-del': { const pl = getPl(per, view.id); pl.licencias.splice(+b.dataset.i, 1); pl.modTs = Date.now(); save(); render(); break; }
+    case 'firma-env': enviarFirma(); break;
     case 'reopen': { const pl = getPl(per, view.id); pl.estado = 'abierta'; delete pl.cerradaTs; save(); render(); break; }
     case 'print-one': { const c = chof(view.id), pl = getPl(per, view.id); pdfDescargar([{empresa: S.empresa, c, pl, r: calc(pl, c, fer())}], `Planilla_km_${per}_${c.nombre.replace(/[^\wÁÉÍÓÚáéíóúÑñ]+/g, '_')}.pdf`); break; }
     case 'print-all': pdfDescargar(itemsMes(), `Planillas_km_${String(S.empresa.cuit).replace(/\D/g, '')}_${per}.pdf`); break;
@@ -798,9 +913,13 @@ document.addEventListener('input', e => {
   if (f && f.id === 'fTrip' && e.target.name === 'sf' && (!f.lf.value || f.lf.value < f.sf.value)) f.lf.value = f.sf.value;
   if (e.target.id === 'myMail') { const v = e.target.value.trim(); if (mailOk(v) && S.empresa) { S.empresa.miEmail = v; save(); } }
   if (e.target.id === 'sendMail') { const v = e.target.value.trim(); if (mailOk(v) && S.empresa) { S.empresa.estudioEmail = v; save(); } }
-  if (e.target.id === 'sal') { S.estudio.salarios[per] = e.target.value.replace(/[^\d.,]/g, ''); save(); }
+  if (e.target.dataset && e.target.dataset.cat) { const v = e.target.value.replace(/[^\d.,]/g, ''), E = S.estudio.escalas[per] = S.estudio.escalas[per] || {}; if (v) E[e.target.dataset.cat] = v; else delete E[e.target.dataset.cat]; save(); }
+  if (e.target.dataset && e.target.dataset.cod) { S.estudio.codigos[e.target.dataset.cod] = e.target.value.trim(); save(); }
 });
-document.addEventListener('change', e => { if (e.target.id === 'sal') render(); });
+document.addEventListener('change', e => {
+  if (e.target.dataset && e.target.dataset.cat) render();
+  if (e.target.id === 'baseKm') { S.estudio.baseKm = e.target.value; save(); render(); }
+});
 
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, o = formObj(f);
@@ -808,13 +927,20 @@ document.addEventListener('submit', e => {
     if (!cuitOk(o.cuit)) { toast('El CUIT no es válido (revisá el dígito verificador).'); return; }
     if (o.estudioEmail && !mailOk(o.estudioEmail)) { toast('El email del estudio no es válido.'); return; }
     if (o.miEmail && !mailOk(o.miEmail)) { toast('Tu email no es válido.'); return; }
-    S.empresa = {razon: o.razon, cuit: o.cuit.replace(/\D/g, '').replace(/^(\d{2})(\d{8})(\d)$/, '$1-$2-$3'), dom: o.dom, estudioEmail: o.estudioEmail, miEmail: o.miEmail}; save(); go({v: 'home'});
+    const dia = Math.round(num(o.diaEntrega)); if (o.diaEntrega && !(dia >= 1 && dia <= 28)) { toast('El día para enviar tiene que estar entre 1 y 28.'); return; }
+    S.empresa = {razon: o.razon, cuit: o.cuit.replace(/\D/g, '').replace(/^(\d{2})(\d{8})(\d)$/, '$1-$2-$3'), dom: o.dom, estudioEmail: o.estudioEmail, miEmail: o.miEmail, diaEntrega: dia || DIA_ENTREGA, alta: (S.empresa && S.empresa.alta) || Date.now()}; save(); go({v: 'home'});
   } else if (f.id === 'fCh') {
     if (o.cuil && !cuitOk(o.cuil)) { toast('El CUIL no es válido.'); return; }
     o.patente = (o.patente || '').toUpperCase().replace(/\s/g, '');
     if (normCuil(o.cuil).length === 11) o.cuil = fmtCuil(normCuil(o.cuil));
     if (view.id) { Object.assign(chof(view.id), o); save(); view.from ? go({v: 'planilla', id: view.from}) : go({v: 'home'}); }
     else { const nid = uid(); S.choferes.push({id: nid, activo: true, ...o}); save(); go({v: 'planilla', id: nid}); toast('Chofer guardado. Ahora cargá sus viajes.'); }
+  } else if (f.id === 'fLic') {
+    if (!o.d || !o.h) { toast('Completá desde y hasta.'); return; }
+    if (o.h < o.d) { toast('La fecha "hasta" no puede ser anterior a "desde".'); return; }
+    const pl = getPl(per, view.id, true); (pl.licencias = pl.licencias || []).push({d: o.d, h: o.h, tipo: o.tipo}); pl.licencias.sort((a, b) => a.d < b.d ? -1 : 1); pl.modTs = Date.now(); save(); render(); toast('Licencia agregada');
+  } else if (f.id === 'fFirma') {
+    const pl = getPl(per, view.id); pl.firmada = o.firmada || ''; pl.duplicado = !!f.duplicado.checked; save(); render(); toast(pl.firmada ? 'Firma registrada' : 'Datos de firma guardados');
   } else if (f.id === 'fPl') {
     const pl = getPl(per, view.id, true); pl.numero = o.numero; pl.patente = (o.patente || '').toUpperCase().replace(/\s/g, ''); save(); render(); toast('Datos guardados');
   } else if (f.id === 'fTrip') {
