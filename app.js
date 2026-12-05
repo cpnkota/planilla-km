@@ -181,15 +181,15 @@ function vHome() {
     const pl = getPl(per, c.id);
     const r = pl ? calc(pl, c, fer()) : null;
     const st = !pl || !pl.viajes.length ? '<span class="chip no">Sin cargar</span>' : pl.estado === 'cerrada' ? '<span class="chip ok">Cerrada</span>' : '<span class="chip wa">En carga</span>';
-    return `<div class="card" data-a="open" data-id="${esc(c.id)}" role="button" tabindex="0"><div class="chof"><div><div class="n">${esc(c.nombre)}</div><div class="mut">Patente ${esc(c.patente || '-')} · ${r ? r.T.viajes : 0} viajes · ${fmt(r ? r.T.km : 0)} km</div>${r && r.warns.length ? `<div class="mut" style="color:var(--warn)">${r.warns.length} aviso${r.warns.length > 1 ? 's' : ''} para revisar</div>` : ''}</div>${st}</div></div>`;
+    return `<div class="card" data-a="open" data-id="${esc(c.id)}" role="button" tabindex="0"><div class="chof"><div><div class="n">${esc(c.nombre)}</div><div class="mut">Patente ${esc(c.patente || '-')} · ${r ? r.T.viajes : 0} viajes · ${fmt(r ? r.T.km : 0)} km</div><div class="go">${pl && pl.estado === 'cerrada' ? 'Ver planilla ›' : 'Cargar viajes ›'}</div>${r && r.warns.length ? `<div class="mut" style="color:var(--warn)">${r.warns.length} aviso${r.warns.length > 1 ? 's' : ''} para revisar</div>` : ''}</div>${st}</div></div>`;
   }).join('');
   const done = act.filter(c => { const p = getPl(per, c.id); return p && p.estado === 'cerrada'; }).length;
   const old = !S.ultimoBackup || (Date.now() - S.ultimoBackup) > 30 * 864e5;
   return topbar(e.razon, 'CUIT ' + e.cuit, '', true) + perBar() + `<main>
   ${old ? `<div class="card warns"><b>Hacé una copia de seguridad.</b> <span class="mut">Los datos están solo en este celular.</span><div class="btns"><button class="btn" data-a="backup">Exportar copia</button></div></div>` : ''}
   <h3>Choferes (${act.length})</h3>
-  <div class="list">${items || '<div class="empty">Todavía no cargaste choferes.<br>Tocá “Agregar chofer” para empezar.</div>'}</div>
-  <div class="btns"><button class="btn" data-a="new-chofer">+ Agregar chofer</button></div>
+  <div class="list">${items || '<div class="empty">Primer paso: cargá a tus choferes con el botón de abajo.<br>Después tocá el nombre del chofer para cargar sus viajes.</div>'}</div>
+  <div class="btns"><button class="btn ${act.length ? '' : 'pri'}" data-a="new-chofer">+ Agregar chofer</button></div>
   <div class="card" style="margin-top:16px"><b>Enviar ${esc(perLabel(per))} al estudio</b><div class="mut">${done} de ${act.length} planillas cerradas. Se genera un Excel con todas las planillas del mes.</div>
   <div class="btns"><button class="btn org" data-a="export" ${act.length ? '' : 'disabled'}>Generar y enviar Excel</button><button class="btn" data-a="print-all" ${act.length ? '' : 'disabled'}>Imprimir planillas</button></div></div></main>`;
 }
@@ -216,6 +216,7 @@ function vPlanilla() {
   const c = chof(view.id); const pl = getPl(per, c.id, true);
   const r = calc(pl, c, fer());
   const closed = pl.estado === 'cerrada';
+  const tabla = S.vistaTabla;
   const trips = r.rows.map(t => {
     const tags = [];
     if (t.km100C) tags.push(`<span class="chip">${fmt(t.km100C)} km al 100%</span>`);
@@ -229,7 +230,7 @@ function vPlanilla() {
       <div class="row" style="align-items:flex-start"><div><div class="pt"><span class="when">${dmy(t.sf)} ${esc(t.sh)}</span> <span class="where">${esc(t.sd)}</span></div>
       <div class="pt b" style="margin-top:6px"><span class="when">${dmy(t.lf)} ${esc(t.lh)}</span> <span class="where">${esc(t.la)}</span></div></div>
       <div style="flex:none;text-align:right"><b class="cond" style="font-size:24px">${fmt(t.kmN)}</b><div class="mut">km</div></div></div>
-      ${tags.length ? `<div class="tags">${tags.join('')}</div>` : ''}${t.obs ? `<div class="mut" style="margin-top:6px">${esc(t.obs)}</div>` : ''}</div>`;
+      ${tags.length ? `<div class="tags">${tags.join('')}</div>` : ''}${t.obs ? `<div class="mut" style="margin-top:6px">${esc(t.obs)}</div>` : ''}${closed ? '' : '<div class="go">✎ Tocá para editar</div>'}</div>`;
   }).join('');
   const T = r.T;
   return topbar(c.nombre, 'Patente ' + (pl.patente || c.patente || '-') + (pl.numero ? ' · N° ' + pl.numero : ''), 'home') + perBar() + `<main>
@@ -237,19 +238,27 @@ function vPlanilla() {
   <div class="alt"><b>${T.cd}</b><span>Control descarga</span></div><div class="alt"><b>${T.perm}</b><span>Días f/residencia</span></div><div class="alt"><b>${T.cru}</b><span>Cruces frontera</span></div></div>
   ${closed ? `<div class="card" style="border-color:var(--ok)"><b style="color:var(--ok)">Planilla cerrada</b> <span class="mut">${pl.cerradaTs ? 'el ' + new Date(pl.cerradaTs).toLocaleString('es-AR') : ''}</span></div>` : ''}
   ${r.warns.length ? `<div class="card warns"><b>Revisar antes de cerrar</b><ul style="margin:6px 0 0;padding-left:18px">${r.warns.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
-  ${trips || `<div class="empty">Sin viajes cargados en ${esc(perLabel(per))}.<br>Tocá “+ Viaje” para cargar el primero.</div>`}
+  ${closed ? '' : '<button class="btn org w big" data-a="new-trip">+ Agregar viaje</button>'}
+  ${r.rows.length ? `<div class="seg" role="tablist"><button class="${tabla ? '' : 'on'}" data-a="vista-tarjetas">Viajes</button><button class="${tabla ? 'on' : ''}" data-a="vista-tabla">Ver como planilla</button></div>` : ''}
+  ${!r.rows.length ? `<div class="empty">Todavía no hay viajes en ${esc(perLabel(per))}.<br>Tocá el botón naranja <b>+ Agregar viaje</b>: se abre un formulario con la salida, la llegada y los km.</div>` : tabla ? tablaHtml(r, closed) : trips}
   <details class="card"><summary>Datos de la planilla</summary>
     <form id="fPl"><div class="g2"><div><label for="pNum">N° de planilla (rubricada)</label><input id="pNum" name="numero" value="${esc(pl.numero)}" ${closed ? 'disabled' : ''}></div>
     <div><label for="pPat">Patente del camión</label><input id="pPat" name="patente" value="${esc(pl.patente)}" style="text-transform:uppercase" ${closed ? 'disabled' : ''}></div></div>
     ${closed ? '' : '<div class="btns"><button class="btn" type="submit">Guardar datos</button><button class="btn" type="button" data-a="edit-chofer" data-id="' + esc(c.id) + '">Editar chofer</button></div>'}</form></details>
   <div class="btns">${closed ? '<button class="btn" data-a="reopen">Reabrir planilla</button>' : `<button class="btn pri" data-a="close" ${r.rows.length ? '' : 'disabled'}>Validar y cerrar el mes</button>`}<button class="btn" data-a="print-one" ${r.rows.length ? '' : 'disabled'}>Imprimir para firmar</button></div>
-  </main>${closed ? '' : '<button class="btn org fab" data-a="new-trip">+ Viaje</button>'}`;
+  </main>${closed ? '' : '<button class="btn org fab" data-a="new-trip" aria-label="Agregar viaje">+ Viaje</button>'}`;
 }
 
+function tablaHtml(r, closed) {
+  return `<div class="card scroll"><table class="t grid"><thead><tr><th>Sale</th><th>Sale de</th><th>Llega</th><th>Llega a</th><th>Km</th><th>Km 100%</th><th>Viát. km</th><th>C. desc.</th><th>S. pres.</th><th>Perm.</th><th>Cruce</th></tr></thead><tbody>
+  ${r.rows.map(t => `<tr data-a="${closed ? 'noop' : 'edit-trip'}" data-id="${esc(t.id)}"><td>${dmy(t.sf).slice(0, 5)} ${esc(t.sh)}</td><td>${esc(t.sd)}</td><td>${dmy(t.lf).slice(0, 5)} ${esc(t.lh)}</td><td>${esc(t.la)}</td><td>${fmt(t.kmN)}</td><td>${fmt(t.km100C)}</td><td>${fmt(t.viat)}</td><td>${t.cdC}</td><td>${t.permC}</td><td>${t.permC}</td><td>${t.cruC}</td></tr>`).join('')}
+  <tr><td colspan="4"><b>Totales</b></td><td><b>${fmt(r.T.km)}</b></td><td><b>${fmt(r.T.km100)}</b></td><td><b>${fmt(r.T.viat)}</b></td><td><b>${r.T.cd}</b></td><td><b>${r.T.perm}</b></td><td><b>${r.T.perm}</b></td><td><b>${r.T.cru}</b></td></tr></tbody></table>
+  <div class="hint">${closed ? 'Planilla cerrada: reabrila para corregir.' : 'Deslizá de costado para ver todas las columnas. Tocá una fila para corregir ese viaje.'}</div></div>`;
+}
 function tripForm(t, isNew) {
   const pl = getPl(per, view.id, true); const c = chof(view.id);
   const r = calc(pl, c, fer()); const cur = r.rows.find(x => x.id === t.id);
-  return `<form id="fTrip"><div class="row"><h2 style="margin:0">${isNew ? 'Nuevo viaje' : 'Editar viaje'}</h2><button type="button" class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
+  return `<form id="fTrip" novalidate><div class="row"><h2 style="margin:0">${isNew ? 'Nuevo viaje' : 'Editar viaje'}</h2><button type="button" class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
   ${isNew && r.rows.length ? '<div class="btns"><button type="button" class="btn" data-a="vuelta">↩ Viaje de vuelta del último</button></div>' : ''}
   <h3>Sale</h3><div class="g2"><div><label for="tSf">Fecha</label><input type="date" id="tSf" name="sf" value="${esc(t.sf)}" required></div><div><label for="tSh">Hora</label><input type="time" id="tSh" name="sh" value="${esc(t.sh)}" required></div></div>
   <label for="tSd">Sale de</label><input id="tSd" name="sd" list="dlLug" value="${esc(t.sd)}" required>
@@ -438,6 +447,8 @@ document.addEventListener('click', ev => {
     case 'home': if (view.v === 'planilla' || view.v === 'ver' || view.v === 'chofer' && !view.from) go({v: 'home'}); else if (view.from) go({v: 'planilla', id: view.from}); else go({v: 'home'}); break;
     case 'per-1': case 'per+1': per = perShift(per, a === 'per-1' ? -1 : 1); render(); break;
     case 'open': go({v: 'planilla', id}); break;
+    case 'vista-tabla': S.vistaTabla = true; save(); render(); break;
+    case 'vista-tarjetas': S.vistaTabla = false; save(); render(); break;
     case 'new-chofer': go({v: 'chofer'}); break;
     case 'edit-chofer': go({v: 'chofer', id, from: id}); break;
     case 'baja': confirmBox('¿Dar de baja a este chofer? Sus planillas anteriores se conservan.', 'Dar de baja', () => { chof(view.id).activo = false; save(); go({v: 'home'}); }); break;
@@ -498,12 +509,14 @@ document.addEventListener('submit', e => {
   } else if (f.id === 'fCh') {
     if (o.cuil && !cuitOk(o.cuil)) { toast('El CUIL no es válido.'); return; }
     o.patente = (o.patente || '').toUpperCase().replace(/\s/g, '');
-    if (view.id) Object.assign(chof(view.id), o); else S.choferes.push({id: uid(), activo: true, ...o});
-    save(); view.from ? go({v: 'planilla', id: view.from}) : go({v: 'home'});
+    if (view.id) { Object.assign(chof(view.id), o); save(); view.from ? go({v: 'planilla', id: view.from}) : go({v: 'home'}); }
+    else { const nid = uid(); S.choferes.push({id: nid, activo: true, ...o}); save(); go({v: 'planilla', id: nid}); toast('Chofer guardado. Ahora cargá sus viajes.'); }
   } else if (f.id === 'fPl') {
     const pl = getPl(per, view.id, true); pl.numero = o.numero; pl.patente = (o.patente || '').toUpperCase().replace(/\s/g, ''); save(); render(); toast('Datos guardados');
   } else if (f.id === 'fTrip') {
     const pl = getPl(per, view.id, true);
+    const falta = [['sf', 'la fecha de salida'], ['sh', 'la hora de salida'], ['sd', 'el lugar de salida'], ['lf', 'la fecha de llegada'], ['lh', 'la hora de llegada'], ['la', 'el lugar de llegada'], ['km', 'los km recorridos']].find(([k]) => !f[k].value);
+    if (falta) { toast('Falta completar ' + falta[1] + '.'); f[falta[0]].focus(); f[falta[0]].scrollIntoView({block: 'center'}); return; }
     if (o.sf.slice(0, 7) !== per) { toast('La fecha de salida tiene que ser de ' + perLabel(per) + '.'); return; }
     if (parse(o.lf, o.lh) < parse(o.sf, o.sh)) { toast('La llegada no puede ser anterior a la salida.'); return; }
     if (!(num(o.km) > 0)) { toast('Cargá los km recorridos.'); return; }
