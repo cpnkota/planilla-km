@@ -1,0 +1,520 @@
+/* Planilla de Km - CCT Camioneros (homologado 22/01/2024 EX-2023-144708712-APN-ATR#MT)
+   App local-first: los datos quedan en el dispositivo; se exporta un Excel para el estudio. */
+'use strict';
+{
+const VER = 1;
+const KEY = 'planillaKm.v1';
+const CCT = 'CONVENCION COLECTIVA DE TRABAJO Convenio Homologado el 22 de Enero de 2024 - EX - 2023 - 144708712 - APN - ATR#MT';
+const FER_DEF = ['2026-01-01','2026-02-16','2026-02-17','2026-03-24','2026-04-02','2026-04-03','2026-05-01','2026-05-25','2026-06-15','2026-06-20','2026-07-09','2026-08-17','2026-10-12','2026-11-09','2026-11-23','2026-12-08','2026-12-25'];
+const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+const R_KM = 0.000084;     // 0,0084% del salario por km (arts. 32.2 y 32.3)
+const P_VIAT = 0.054002;   // 32.5 a) viáticos por día de permanencia
+const P_SP = 0.028306;     // 32.5 b) régimen especial (simple presencia), remunerativo
+const P_CRU = 0.0373, P_CRU_TF = 0.0425; // 38.1 a) y b)
+
+/* ---------- utilidades ---------- */
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num = v => { const n = parseFloat(String(v ?? '').replace(',', '.')); return isFinite(n) ? n : 0; };
+const blank = v => v === null || v === undefined || v === '';
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const dmy = s => s ? s.slice(8, 10) + '/' + s.slice(5, 7) + '/' + s.slice(0, 4) : '';
+const parse = (f, h) => f ? new Date(f + 'T' + (h || '00:00')) : null;
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const fmt = (n, d = 0) => Number(n || 0).toLocaleString('es-AR', {minimumFractionDigits: d, maximumFractionDigits: d});
+const money = n => '$ ' + fmt(n, 2);
+const perLabel = p => { const [y, m] = p.split('-'); return MESES[+m - 1] + ' ' + y; };
+const perShift = (p, k) => { const [y, m] = p.split('-').map(Number); const d = new Date(y, m - 1 + k, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); };
+const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
+const cuitOk = c => { const s = String(c || '').replace(/\D/g, ''); if (s.length !== 11) return false; const w = [5,4,3,2,7,6,5,4,3,2]; let t = 0; for (let i = 0; i < 10; i++) t += +s[i] * w[i]; let v = 11 - (t % 11); if (v === 11) v = 0; if (v === 10) v = 9; return v === +s[10]; };
+
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', 2600); }
+
+/* ---------- almacenamiento local ---------- */
+let S;
+function load() {
+  try { S = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { S = null; }
+  if (!S) S = {v: VER, modo: null, empresa: null, choferes: [], planillas: {}, feriados: FER_DEF.slice(), estudio: {imports: {}, salarios: {}, divisor: 24}, ultimoBackup: null};
+  S.estudio = S.estudio || {imports: {}, salarios: {}, divisor: 24};
+  S.feriados = S.feriados || FER_DEF.slice();
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { toast('No se pudo guardar en el dispositivo. Exportá una copia de seguridad.'); }
+}
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+/* ---------- cálculos del convenio ---------- */
+function recWin(day, fer) { // ventana de recargo 100% de un día (art. 32.2)
+  const k = ymd(day), dow = day.getDay();
+  const d0 = new Date(day.getFullYear(), day.getMonth(), day.getDate());
+  const d1 = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+  if (fer.has(k) || dow === 0) return [d0, d1];
+  if (dow === 6) return [new Date(d0.getFullYear(), d0.getMonth(), d0.getDate(), 13), d1];
+  return null;
+}
+function eachDay(s, l, fn) { // recorre los días entre s y l con el tramo de cada día
+  let d = new Date(s.getFullYear(), s.getMonth(), s.getDate());
+  while (d < l) {
+    const n = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+    const a = s > d ? s : d, b = l < n ? l : n;
+    if (b > a) fn(d, a, b);
+    d = n;
+  }
+}
+function calc(pl, chofer, fer) {
+  fer = fer instanceof Set ? fer : new Set(fer || []);
+  const base = norm(chofer && chofer.base);
+  const v = (pl.viajes || []).map(x => ({...x, s: parse(x.sf, x.sh), l: parse(x.lf, x.lh)}))
+    .sort((a, b) => (a.s || 0) - (b.s || 0));
+  const warns = [];
+  const days = {};
+  v.forEach((r, i) => {
+    r.n = i + 1;
+    r.kmN = num(r.km);
+    const dur = r.s && r.l ? r.l - r.s : 0;
+    if (!r.s || !r.l) warns.push(`Viaje ${r.n}: falta fecha u hora de salida o llegada.`);
+    if (r.s && r.l && dur < 0) warns.push(`Viaje ${r.n}: la llegada es anterior a la salida.`);
+    if (!r.kmN) warns.push(`Viaje ${r.n}: sin km recorridos.`);
+    if (r.s && pl.periodo && r.sf.slice(0, 7) !== pl.periodo) warns.push(`Viaje ${r.n}: la salida (${dmy(r.sf)}) no es del período.`);
+    if (dur > 0 && r.kmN / (dur / 36e5) > 90) warns.push(`Viaje ${r.n}: promedio de ${fmt(r.kmN / (dur / 36e5))} km/h, revisar km u horarios.`);
+    const prev = v[i - 1];
+    if (prev && prev.l && r.s && r.s < prev.l) warns.push(`Viaje ${r.n}: empieza antes de que termine el viaje ${prev.n}.`);
+    // km al 100%: proporción del tiempo de viaje en sábado desde las 13, domingo o feriado nacional
+    let ov = 0;
+    if (dur > 0) eachDay(r.s, r.l, (d, a, b) => { const w = recWin(d, fer); if (w) { const x = Math.max(a, w[0]), y = Math.min(b, w[1]); if (y > x) ov += y - x; } });
+    r.km100Auto = dur > 0 ? Math.round(r.kmN * ov / dur) : (r.s && recWin(r.s, fer) && r.s >= recWin(r.s, fer)[0] ? r.kmN : 0);
+    r.km100C = blank(r.km100) ? r.km100Auto : num(r.km100);
+    if (r.km100C > r.kmN) warns.push(`Viaje ${r.n}: km al 100% mayores que los km recorridos.`);
+    // km por día trabajado (para la garantía de 350 km/día del art. 32.3)
+    const add = (k, km) => { const o = days[k] = days[k] || {km: 0, cord: false, first: i}; o.km += km; if (r.cord) o.cord = true; };
+    if (dur > 0) eachDay(r.s, r.l, (d, a, b) => add(ymd(d), r.kmN * (b - a) / dur));
+    else if (r.s) add(r.sf, r.kmN);
+  });
+  v.forEach(r => r.viat = r.kmN);
+  let diasTrab = 0;
+  Object.values(days).forEach(o => { diasTrab++; const min = o.cord ? 700 : 350; if (o.km < min) v[o.first].viat += min - o.km; });
+  v.forEach(r => r.viat = Math.round(r.viat));
+  // control de descarga: no más de uno por día (art. 35)
+  const cdd = new Set();
+  v.forEach(r => { r.cdC = 0; if (r.cd) { const k = r.lf || r.sf; if (cdd.has(k)) warns.push(`Viaje ${r.n}: ya hay un control de descarga el ${dmy(k)} (máximo uno por día).`); else { cdd.add(k); r.cdC = 1; } } });
+  // permanencia fuera de residencia (art. 32.5): por 24 h o fracción mayor de 12 h, pasadas las primeras 12 h de inactividad
+  v.forEach((r, i) => {
+    let auto = 0; const nx = v[i + 1];
+    r.enBase = !!base && norm(r.la) === base;
+    if (r.l && nx && nx.s && !r.enBase) {
+      const H = (nx.s - r.l) / 36e5;
+      if (H > 12) { const rest = H - 12; auto = Math.floor(rest / 24) + ((rest % 24) > 12 ? 1 : 0); }
+    }
+    r.permAuto = auto;
+    r.permC = blank(r.perm) ? auto : num(r.perm);
+    r.cruC = Math.max(0, Math.round(num(r.cruces)));
+  });
+  if (!base && v.length) warns.push('El chofer no tiene cargada su residencia habitual: la permanencia fuera de residencia se calcula sin descontar los regresos a casa.');
+  const T = {viajes: v.length, km: 0, km100: 0, viat: 0, cd: 0, perm: 0, cru: 0, diasTrab};
+  v.forEach(r => { T.km += r.kmN; T.km100 += r.km100C; T.viat += r.viat; T.cd += r.cdC; T.perm += r.permC; T.cru += r.cruC; });
+  return {rows: v, T, warns};
+}
+function valuar(c, S0, div) {
+  const J = S0 / (div || 24);
+  let permA = 0, permB = 0, cru = 0;
+  c.rows.forEach(r => { const f = r.sur ? 1.2 : 1; permA += r.permC * P_VIAT * S0 * f; permB += r.permC * P_SP * S0 * f; cru += r.cruC * (r.cruTF ? P_CRU_TF : P_CRU) * S0; });
+  return [
+    ['Adicional por km recorrido (32.2)', c.T.km * R_KM * S0, 'Remunerativo'],
+    ['Recargo 100% km sáb./dom./feriado (32.2)', c.T.km100 * R_KM * S0, 'Remunerativo'],
+    ['Viático por km, mín. 350 km/día (32.3)', c.T.viat * R_KM * S0, 'No remunerativo (art. 39)'],
+    ['Control de descarga, 1 jornal (35)', c.T.cd * J, 'Remunerativo'],
+    ['Permanencia f/residencia: viáticos (32.5 a)', permA, 'No remunerativo (art. 39)'],
+    ['Simple presencia (32.5 b)', permB, 'Remunerativo'],
+    ['Cruce de frontera (38.1)', cru, 'No remunerativo (art. 39)']
+  ];
+}
+
+/* ---------- estado de navegación ---------- */
+let per = (() => { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1); })();
+let view = {v: 'home'};
+const fer = () => new Set(S.feriados);
+const plKey = (p, cid) => p + '|' + cid;
+const getPl = (p, cid, create) => { const k = plKey(p, cid); if (!S.planillas[k] && create) { const ch = S.choferes.find(c => c.id === cid); S.planillas[k] = {periodo: p, cid, numero: '', patente: ch ? ch.patente : '', viajes: [], estado: 'abierta'}; } return S.planillas[k]; };
+const chof = id => S.choferes.find(c => c.id === id);
+
+function go(v) { view = v; render(); window.scrollTo(0, 0); }
+
+/* ---------- pantallas ---------- */
+function topbar(title, sub, back, menu) {
+  return `<div class="top">${back ? `<button class="ib" data-a="${back}" aria-label="Volver">‹</button>` : ''}<div class="grow"><h1>${esc(title)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>${menu ? `<button class="ib" data-a="menu" aria-label="Menú">☰</button>` : ''}</div>`;
+}
+function perBar() { return `<div class="per"><button class="ib" data-a="per-1" aria-label="Mes anterior">‹</button><b>${esc(perLabel(per))}</b><button class="ib" data-a="per+1" aria-label="Mes siguiente">›</button></div>`; }
+
+function render() {
+  const A = $('#app');
+  if (!S.modo) return A.innerHTML = vInicio();
+  if (S.modo === 'empleador' && !S.empresa) return A.innerHTML = vEmpresa(true);
+  const f = {home: S.modo === 'estudio' ? vEstudio : vHome, planilla: vPlanilla, empresa: () => vEmpresa(false), chofer: vChofer, ajustes: vAjustes, ver: vVerImport}[view.v] || vHome;
+  A.innerHTML = f();
+}
+
+function vInicio() {
+  return topbar('Planilla de Km', 'CCT Camioneros - registro mensual de kilómetros') + `<main>
+  <div class="card"><h2>¿Quién va a usar este celular?</h2>
+  <p class="mut">La información queda guardada en este dispositivo. Al cerrar el mes se envía un archivo Excel al estudio.</p>
+  <div class="btns"><button class="btn pri" data-a="modo-empleador">Soy el empleador</button><button class="btn" data-a="modo-estudio">Soy el estudio contable</button></div></div>
+  <div class="card"><b>¿Ya tenías datos en otro celular?</b><p class="mut">Restaurá la copia de seguridad (.json) que exportaste.</p><button class="btn w" data-a="restore">Restaurar copia</button></div></main>`;
+}
+
+function vEmpresa(first) {
+  const e = S.empresa || {};
+  return topbar(first ? 'Datos del empleador' : 'Empleador', '', first ? '' : 'home') + `<main><form class="card" id="fEmp">
+  <label for="eRaz">Nombre de la firma empleadora o empleador</label><input id="eRaz" name="razon" required value="${esc(e.razon)}" autocomplete="organization">
+  <label for="eCuit">CUIT</label><input id="eCuit" name="cuit" inputmode="numeric" required value="${esc(e.cuit)}" placeholder="30-12345678-9">
+  <label for="eDom">Domicilio (opcional)</label><input id="eDom" name="dom" value="${esc(e.dom)}">
+  <label for="eEst">Estudio contable (para el envío)</label><input id="eEst" name="estudio" value="${esc(e.estudio)}" placeholder="Nombre o mail del estudio">
+  <div class="btns"><button class="btn pri" type="submit">Guardar</button></div></form>
+  ${first ? '<p class="mut">Podés cambiar estos datos cuando quieras desde el menú.</p>' : ''}</main>`;
+}
+
+function vHome() {
+  const e = S.empresa;
+  const act = S.choferes.filter(c => c.activo !== false);
+  const items = act.map(c => {
+    const pl = getPl(per, c.id);
+    const r = pl ? calc(pl, c, fer()) : null;
+    const st = !pl || !pl.viajes.length ? '<span class="chip no">Sin cargar</span>' : pl.estado === 'cerrada' ? '<span class="chip ok">Cerrada</span>' : '<span class="chip wa">En carga</span>';
+    return `<div class="card" data-a="open" data-id="${esc(c.id)}" role="button" tabindex="0"><div class="chof"><div><div class="n">${esc(c.nombre)}</div><div class="mut">Patente ${esc(c.patente || '-')} · ${r ? r.T.viajes : 0} viajes · ${fmt(r ? r.T.km : 0)} km</div>${r && r.warns.length ? `<div class="mut" style="color:var(--warn)">${r.warns.length} aviso${r.warns.length > 1 ? 's' : ''} para revisar</div>` : ''}</div>${st}</div></div>`;
+  }).join('');
+  const done = act.filter(c => { const p = getPl(per, c.id); return p && p.estado === 'cerrada'; }).length;
+  const old = !S.ultimoBackup || (Date.now() - S.ultimoBackup) > 30 * 864e5;
+  return topbar(e.razon, 'CUIT ' + e.cuit, '', true) + perBar() + `<main>
+  ${old ? `<div class="card warns"><b>Hacé una copia de seguridad.</b> <span class="mut">Los datos están solo en este celular.</span><div class="btns"><button class="btn" data-a="backup">Exportar copia</button></div></div>` : ''}
+  <h3>Choferes (${act.length})</h3>
+  <div class="list">${items || '<div class="empty">Todavía no cargaste choferes.<br>Tocá “Agregar chofer” para empezar.</div>'}</div>
+  <div class="btns"><button class="btn" data-a="new-chofer">+ Agregar chofer</button></div>
+  <div class="card" style="margin-top:16px"><b>Enviar ${esc(perLabel(per))} al estudio</b><div class="mut">${done} de ${act.length} planillas cerradas. Se genera un Excel con todas las planillas del mes.</div>
+  <div class="btns"><button class="btn org" data-a="export" ${act.length ? '' : 'disabled'}>Generar y enviar Excel</button><button class="btn" data-a="print-all" ${act.length ? '' : 'disabled'}>Imprimir planillas</button></div></div></main>`;
+}
+
+function vChofer() {
+  const c = view.id ? chof(view.id) : {};
+  return topbar(view.id ? 'Editar chofer' : 'Nuevo chofer', '', 'home') + `<main><form class="card" id="fCh">
+  <label for="cNom">Nombre y apellido del conductor</label><input id="cNom" name="nombre" required value="${esc(c.nombre)}">
+  <label for="cCuil">CUIL</label><input id="cCuil" name="cuil" inputmode="numeric" value="${esc(c.cuil)}">
+  <label for="cPat">N° de patente del camión habitual</label><input id="cPat" name="patente" value="${esc(c.patente)}" style="text-transform:uppercase">
+  <label for="cBase">Residencia habitual (localidad)</label><input id="cBase" name="base" value="${esc(c.base)}" list="dlLug">
+  <div class="hint">Se usa para saber cuándo el chofer volvió a su casa y no corresponde permanencia fuera de residencia.</div>
+  <div class="btns"><button class="btn pri" type="submit">Guardar</button>${view.id ? '<button class="btn del" type="button" data-a="baja">Dar de baja</button>' : ''}</div></form>${datalist()}</main>`;
+}
+
+function datalist() {
+  const s = new Set();
+  Object.values(S.planillas).forEach(p => (p.viajes || []).forEach(v => { if (v.sd) s.add(v.sd); if (v.la) s.add(v.la); }));
+  S.choferes.forEach(c => c.base && s.add(c.base));
+  return `<datalist id="dlLug">${[...s].sort().map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
+}
+
+function vPlanilla() {
+  const c = chof(view.id); const pl = getPl(per, c.id, true);
+  const r = calc(pl, c, fer());
+  const closed = pl.estado === 'cerrada';
+  const trips = r.rows.map(t => {
+    const tags = [];
+    if (t.km100C) tags.push(`<span class="chip">${fmt(t.km100C)} km al 100%</span>`);
+    if (t.viat > t.kmN) tags.push(`<span class="chip">Viático ${fmt(t.viat)} km</span>`);
+    if (t.cdC) tags.push('<span class="chip">Control de descarga</span>');
+    if (t.permC) tags.push(`<span class="chip">${t.permC} día${t.permC > 1 ? 's' : ''} f/residencia</span>`);
+    if (t.cruC) tags.push(`<span class="chip">${t.cruC} cruce${t.cruC > 1 ? 's' : ''} de frontera</span>`);
+    if (t.cord) tags.push('<span class="chip">Zona cordillerana</span>');
+    if (t.sur) tags.push('<span class="chip">Sur del Río Colorado</span>');
+    return `<div class="card trip" data-a="${closed ? 'noop' : 'edit-trip'}" data-id="${esc(t.id)}" role="button" tabindex="0">
+      <div class="row" style="align-items:flex-start"><div><div class="pt"><span class="when">${dmy(t.sf)} ${esc(t.sh)}</span> <span class="where">${esc(t.sd)}</span></div>
+      <div class="pt b" style="margin-top:6px"><span class="when">${dmy(t.lf)} ${esc(t.lh)}</span> <span class="where">${esc(t.la)}</span></div></div>
+      <div style="flex:none;text-align:right"><b class="cond" style="font-size:24px">${fmt(t.kmN)}</b><div class="mut">km</div></div></div>
+      ${tags.length ? `<div class="tags">${tags.join('')}</div>` : ''}${t.obs ? `<div class="mut" style="margin-top:6px">${esc(t.obs)}</div>` : ''}</div>`;
+  }).join('');
+  const T = r.T;
+  return topbar(c.nombre, 'Patente ' + (pl.patente || c.patente || '-') + (pl.numero ? ' · N° ' + pl.numero : ''), 'home') + perBar() + `<main>
+  <div class="odo"><div><b>${fmt(T.km)}</b><span>Km recorridos</span></div><div><b>${fmt(T.km100)}</b><span>Km al 100%</span></div><div><b>${fmt(T.viat)}</b><span>Viático km</span></div>
+  <div class="alt"><b>${T.cd}</b><span>Control descarga</span></div><div class="alt"><b>${T.perm}</b><span>Días f/residencia</span></div><div class="alt"><b>${T.cru}</b><span>Cruces frontera</span></div></div>
+  ${closed ? `<div class="card" style="border-color:var(--ok)"><b style="color:var(--ok)">Planilla cerrada</b> <span class="mut">${pl.cerradaTs ? 'el ' + new Date(pl.cerradaTs).toLocaleString('es-AR') : ''}</span></div>` : ''}
+  ${r.warns.length ? `<div class="card warns"><b>Revisar antes de cerrar</b><ul style="margin:6px 0 0;padding-left:18px">${r.warns.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+  ${trips || `<div class="empty">Sin viajes cargados en ${esc(perLabel(per))}.<br>Tocá “+ Viaje” para cargar el primero.</div>`}
+  <details class="card"><summary>Datos de la planilla</summary>
+    <form id="fPl"><div class="g2"><div><label for="pNum">N° de planilla (rubricada)</label><input id="pNum" name="numero" value="${esc(pl.numero)}" ${closed ? 'disabled' : ''}></div>
+    <div><label for="pPat">Patente del camión</label><input id="pPat" name="patente" value="${esc(pl.patente)}" style="text-transform:uppercase" ${closed ? 'disabled' : ''}></div></div>
+    ${closed ? '' : '<div class="btns"><button class="btn" type="submit">Guardar datos</button><button class="btn" type="button" data-a="edit-chofer" data-id="' + esc(c.id) + '">Editar chofer</button></div>'}</form></details>
+  <div class="btns">${closed ? '<button class="btn" data-a="reopen">Reabrir planilla</button>' : `<button class="btn pri" data-a="close" ${r.rows.length ? '' : 'disabled'}>Validar y cerrar el mes</button>`}<button class="btn" data-a="print-one" ${r.rows.length ? '' : 'disabled'}>Imprimir para firmar</button></div>
+  </main>${closed ? '' : '<button class="btn org fab" data-a="new-trip">+ Viaje</button>'}`;
+}
+
+function tripForm(t, isNew) {
+  const pl = getPl(per, view.id, true); const c = chof(view.id);
+  const r = calc(pl, c, fer()); const cur = r.rows.find(x => x.id === t.id);
+  return `<form id="fTrip"><div class="row"><h2 style="margin:0">${isNew ? 'Nuevo viaje' : 'Editar viaje'}</h2><button type="button" class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
+  ${isNew && r.rows.length ? '<div class="btns"><button type="button" class="btn" data-a="vuelta">↩ Viaje de vuelta del último</button></div>' : ''}
+  <h3>Sale</h3><div class="g2"><div><label for="tSf">Fecha</label><input type="date" id="tSf" name="sf" value="${esc(t.sf)}" required></div><div><label for="tSh">Hora</label><input type="time" id="tSh" name="sh" value="${esc(t.sh)}" required></div></div>
+  <label for="tSd">Sale de</label><input id="tSd" name="sd" list="dlLug" value="${esc(t.sd)}" required>
+  <h3>Llega</h3><div class="g2"><div><label for="tLf">Fecha</label><input type="date" id="tLf" name="lf" value="${esc(t.lf)}" required></div><div><label for="tLh">Hora</label><input type="time" id="tLh" name="lh" value="${esc(t.lh)}" required></div></div>
+  <label for="tLa">Llega a</label><input id="tLa" name="la" list="dlLug" value="${esc(t.la)}" required>
+  <h3>Kilómetros</h3><div class="g3"><div><label for="tOi">Odómetro sale</label><input id="tOi" name="oi" inputmode="numeric" value="${esc(t.oi)}"></div><div><label for="tOf">Odómetro llega</label><input id="tOf" name="of" inputmode="numeric" value="${esc(t.of)}"></div><div><label for="tKm">Km recorridos</label><input id="tKm" name="km" inputmode="decimal" value="${esc(t.km)}" required></div></div>
+  <div class="hint">Si cargás el odómetro, los km se calculan solos.</div>
+  <div class="tog"><span>Hizo control de descarga en destino o reparto</span><input type="checkbox" name="cd" ${t.cd ? 'checked' : ''}></div>
+  <div class="tog"><span>Cruces de frontera</span><div class="step"><button type="button" data-a="cru-">−</button><output id="cruO">${num(t.cruces)}</output><button type="button" data-a="cru+">+</button></div></div>
+  <div class="tog"><span>El cruce fue por Chile hacia o desde Tierra del Fuego</span><input type="checkbox" name="cruTF" ${t.cruTF ? 'checked' : ''}></div>
+  <div class="tog"><span>Zona cordillerana (garantía 700 km/día)</span><input type="checkbox" name="cord" ${t.cord ? 'checked' : ''}></div>
+  <div class="tog"><span>Permanencia al sur del Río Colorado (+20%)</span><input type="checkbox" name="sur" ${t.sur ? 'checked' : ''}></div>
+  <details style="margin-top:8px"><summary>Ajustes manuales</summary>
+  <div class="g2"><div><label for="tK100">Km al 100%</label><input id="tK100" name="km100" inputmode="decimal" value="${esc(t.km100)}" placeholder="Auto: ${cur ? fmt(cur.km100Auto) : 'se calcula'}"></div>
+  <div><label for="tPerm">Días f/residencia</label><input id="tPerm" name="perm" inputmode="numeric" value="${esc(t.perm)}" placeholder="Auto: ${cur ? cur.permAuto : 'se calcula'}"></div></div>
+  <div class="hint">Dejalos vacíos para que se calculen solos: km al 100% por el tiempo de viaje en sábado desde las 13 h, domingo o feriado; días fuera de residencia por la espera hasta el viaje siguiente (24 h o fracción mayor de 12 h, pasadas las primeras 12 h).</div></details>
+  <label for="tObs">Observaciones</label><input id="tObs" name="obs" value="${esc(t.obs)}">
+  <div class="btns"><button class="btn pri" type="submit">Guardar viaje</button>${isNew ? '' : '<button type="button" class="btn del" data-a="del-trip">Borrar</button>'}</div>
+  <input type="hidden" name="tid" value="${esc(t.id)}">${datalist()}</form>`;
+}
+
+function openSheet(html) { $('#pane').innerHTML = html; $('#sheet').classList.add('on'); }
+function closeSheet() { $('#sheet').classList.remove('on'); $('#pane').innerHTML = ''; }
+
+function vAjustes() {
+  return topbar('Feriados nacionales', 'Para el cálculo de km al 100%', 'home') + `<main><div class="card">
+  <p class="mut">Feriados nacionales cargados (uno por línea, AAAA-MM-DD). Los días no laborables con fines turísticos no se incluyen: el art. 32.2 habla de feriados nacionales. Revisá la lista cada año.</p>
+  <textarea id="ferTxt" rows="14">${esc(S.feriados.slice().sort().join('\n'))}</textarea>
+  <div class="btns"><button class="btn pri" data-a="save-fer">Guardar feriados</button></div></div></main>`;
+}
+
+/* ---------- modo estudio ---------- */
+function vEstudio() {
+  const imps = Object.values(S.estudio.imports).filter(x => x.periodo === per);
+  const sal = S.estudio.salarios[per] || '';
+  const rows = [];
+  imps.forEach(im => im.choferes.forEach(c => { const pl = im.planillas[plKey(per, c.id)]; if (!pl || !pl.viajes.length) return; rows.push({im, c, pl, r: calc(pl, c, new Set(im.feriados || S.feriados))}); }));
+  const tr = rows.map((x, i) => `<tr data-a="ver" data-i="${i}" style="cursor:pointer"><td><b>${esc(x.c.nombre)}</b><br><span class="mut">${esc(x.im.empresa.razon)}</span></td><td>${x.r.T.viajes}</td><td>${fmt(x.r.T.km)}</td><td>${fmt(x.r.T.km100)}</td><td>${fmt(x.r.T.viat)}</td><td>${x.r.T.cd}</td><td>${x.r.T.perm}</td><td>${x.r.T.cru}</td><td>${x.pl.estado === 'cerrada' ? '<span class="chip ok">Cerrada</span>' : '<span class="chip wa">Abierta</span>'}${x.r.warns.length ? ` <span class="chip wa">${x.r.warns.length} avisos</span>` : ''}</td></tr>`).join('');
+  view.rows = rows;
+  return topbar('Estudio contable', 'Control de planillas de km', '', true) + perBar() + `<main>
+  <div class="card"><b>Importar planillas de los empleadores</b><div class="mut">Elegí uno o varios Excel recibidos (Planilla_km_CUIT_AAAA-MM.xlsx).</div>
+  <div class="btns"><button class="btn pri" data-a="import">Importar Excel</button></div></div>
+  <div class="card"><label for="sal">Salario básico mensual Conductor Larga Distancia de ${esc(perLabel(per))}</label><input id="sal" inputmode="decimal" value="${esc(sal)}" placeholder="Ej.: 1250000">
+  <div class="hint">Se usa para valorizar los adicionales. Jornal = salario / ${S.estudio.divisor} (art. 42). Verificá la escala vigente.</div></div>
+  <h3>Planillas recibidas de ${esc(perLabel(per))} (${rows.length})</h3>
+  ${rows.length ? `<div class="card scroll"><table class="t"><thead><tr><th>Chofer</th><th>Viajes</th><th>Km</th><th>Km 100%</th><th>Viát. km</th><th>C. desc.</th><th>Días f/res.</th><th>Cruces</th><th>Estado</th></tr></thead><tbody>${tr}</tbody></table></div>
+  <div class="btns"><button class="btn org" data-a="export-est">Descargar resumen para liquidar</button><button class="btn" data-a="print-est">Imprimir todas</button></div>` : '<div class="empty">Todavía no importaste planillas de este mes.</div>'}
+  </main>`;
+}
+function vVerImport() {
+  const x = view.rows && view.rows[view.i]; if (!x) return vEstudio();
+  const S0 = num(S.estudio.salarios[per]);
+  const val = S0 ? valuar(x.r, S0, S.estudio.divisor) : null;
+  const tot = val ? val.reduce((a, b) => a + b[1], 0) : 0;
+  return topbar(x.c.nombre, x.im.empresa.razon + ' · CUIL ' + (x.c.cuil || '-'), 'home') + `<main>
+  <div class="odo"><div><b>${fmt(x.r.T.km)}</b><span>Km recorridos</span></div><div><b>${fmt(x.r.T.km100)}</b><span>Km al 100%</span></div><div><b>${fmt(x.r.T.viat)}</b><span>Viático km</span></div>
+  <div class="alt"><b>${x.r.T.cd}</b><span>Control descarga</span></div><div class="alt"><b>${x.r.T.perm}</b><span>Días f/residencia</span></div><div class="alt"><b>${x.r.T.cru}</b><span>Cruces frontera</span></div></div>
+  ${x.r.warns.length ? `<div class="card warns"><b>Avisos</b><ul style="margin:6px 0 0;padding-left:18px">${x.r.warns.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+  <div class="card scroll"><b>Valorización estimada</b>${val ? `<table class="t" style="margin-top:6px"><tbody>${val.map(v => `<tr><td>${esc(v[0])}<br><span class="mut">${esc(v[2])}</span></td><td>${money(v[1])}</td></tr>`).join('')}<tr><td><b>Total</b></td><td><b>${money(tot)}</b></td></tr></tbody></table><div class="hint">Antigüedad (32.4) no incluida: se calcula sobre los rubros remunerativos en la liquidación.</div>` : '<div class="mut">Cargá el salario básico del período en la pantalla anterior.</div>'}</div>
+  <div class="card scroll"><b>Viajes</b><table class="t" style="margin-top:6px"><thead><tr><th>Sale</th><th>Llega</th><th>Km</th><th>100%</th><th>Viát.</th><th>CD</th><th>Perm.</th><th>Cruce</th></tr></thead><tbody>
+  ${x.r.rows.map(t => `<tr><td>${dmy(t.sf)} ${esc(t.sh)}<br><span class="mut">${esc(t.sd)}</span></td><td>${dmy(t.lf)} ${esc(t.lh)}<br><span class="mut">${esc(t.la)}</span></td><td>${fmt(t.kmN)}</td><td>${fmt(t.km100C)}</td><td>${fmt(t.viat)}</td><td>${t.cdC}</td><td>${t.permC}</td><td>${t.cruC}</td></tr>`).join('')}</tbody></table></div>
+  <div class="btns"><button class="btn" data-a="print-ver">Imprimir para firmar</button></div></main>`;
+}
+
+/* ---------- planilla impresa (formato del anexo del CCT) ---------- */
+function printHtml(empresa, c, pl, r) {
+  const rows = r.rows.map(t => `<tr><td>${esc(t.sh)}</td><td>${dmy(t.sf)}</td><td class="l">${esc(t.sd)}</td><td>${esc(t.lh)}</td><td>${dmy(t.lf)}</td><td class="l">${esc(t.la)}</td><td>${fmt(t.kmN)}</td><td>${t.km100C ? fmt(t.km100C) : ''}</td><td>${fmt(t.viat)}</td><td>${t.cdC || ''}</td><td>${t.permC || ''}</td><td>${t.permC || ''}</td><td>${t.cruC || ''}</td></tr>`);
+  while (rows.length < 16) rows.push('<tr>' + '<td></td>'.repeat(13) + '</tr>');
+  const T = r.T;
+  return `<div class="pl"><h4>${esc(CCT)}</h4>
+  <div class="hd">Nombre de la firma empleadora y/o empleador <span>${esc(empresa.razon)} - CUIT ${esc(empresa.cuit)}</span> N° <span style="flex:.35">${esc(pl.numero)}</span></div>
+  <div class="hd">Nombre del conductor <span>${esc(c.nombre)}${c.cuil ? ' - CUIL ' + esc(c.cuil) : ''}</span> N° de patente del camión <span style="flex:.5">${esc(pl.patente || c.patente)}</span> Período <span style="flex:.35">${esc(perLabel(pl.periodo))}</span></div>
+  <table><thead><tr><th>HORA</th><th>FECHA</th><th>SALE DE</th><th>HORA</th><th>FECHA</th><th>LLEGA A</th><th>KM. RECORR. 32.2</th><th>KM. AL 100% 32.2 (a)</th><th>VIATICO POR KM. 32.3</th><th>CONTROL DE DESCARG. 35</th><th>SIMPLE PRESENCIA 32.5 (b)</th><th>PERMANENCIA F/RESIDENCIA</th><th>CRUCE DE FRONTERA</th></tr></thead>
+  <tbody>${rows.join('')}<tr><td colspan="6"><b>TOTALES</b></td><td><b>${fmt(T.km)}</b></td><td><b>${fmt(T.km100)}</b></td><td><b>${fmt(T.viat)}</b></td><td><b>${T.cd}</b></td><td><b>${T.perm}</b></td><td><b>${T.perm}</b></td><td><b>${T.cru}</b></td></tr></tbody></table>
+  <div class="sig"><span>Conformidad del empleador</span><span>Conformidad del chofer</span></div>
+  <div class="nt">Viático por km: km efectivamente recorridos con garantía mínima de 350 km por día trabajado (700 km en zona cordillerana), art. 32.3. Simple presencia y permanencia fuera de residencia en días (art. 32.5, se abonan en conjunto). Control de descarga: máximo uno por día (art. 35).</div></div>`;
+}
+function doPrint(items) { $('#print').innerHTML = items.map(x => printHtml(x.empresa, x.c, x.pl, x.r)).join(''); setTimeout(() => window.print(), 50); }
+
+/* ---------- Excel ---------- */
+const HEAD = ['HORA', 'FECHA', 'SALE DE', 'HORA', 'FECHA', 'LLEGA A', 'KM. RECORR. 32.2', 'KM. AL 100% 32.2 (a)', 'VIATICO POR KM. 32.3', 'CONTROL DE DESCARG. 35', 'SIMPLE PRESENCIA 32.5 (b)', 'PERMANENCIA F/RESIDENCIA', 'CRUCE DE FRONTERA'];
+function sheetFor(empresa, c, pl, r) {
+  const a = [[CCT], ['Nombre de la firma empleadora y/o empleador', empresa.razon, '', '', 'CUIT', empresa.cuit, '', '', 'N°', pl.numero || ''], ['Nombre del conductor', c.nombre, '', '', 'CUIL', c.cuil || '', '', '', 'N° de patente del camión', pl.patente || c.patente || ''], ['Período', perLabel(pl.periodo), '', '', 'Estado', pl.estado === 'cerrada' ? 'Cerrada' : 'Abierta'], [], HEAD];
+  r.rows.forEach(t => a.push([t.sh, dmy(t.sf), t.sd, t.lh, dmy(t.lf), t.la, t.kmN, t.km100C, t.viat, t.cdC, t.permC, t.permC, t.cruC]));
+  a.push(['TOTALES', '', '', '', '', '', r.T.km, r.T.km100, r.T.viat, r.T.cd, r.T.perm, r.T.perm, r.T.cru]);
+  a.push([], ['Conformidad del empleador', '', '', '', '', '', 'Conformidad del chofer']);
+  if (r.warns.length) { a.push([], ['Avisos de control']); r.warns.forEach(w => a.push([w])); }
+  const ws = XLSX.utils.aoa_to_sheet(a);
+  ws['!cols'] = [6, 10, 22, 6, 10, 22, 10, 10, 10, 10, 10, 12, 10].map(w => ({wch: w}));
+  return ws;
+}
+function sheetName(n, used) { let b = String(n).replace(/[\\/?*[\]:]/g, ' ').slice(0, 28) || 'Chofer'; let s = b, i = 2; while (used.has(s)) s = b.slice(0, 26) + ' ' + i++; used.add(s); return s; }
+function packJson(obj) { const s = JSON.stringify(obj); const out = [['planillaKm', VER]]; for (let i = 0; i < s.length; i += 30000) out.push([s.slice(i, i + 30000)]); return XLSX.utils.aoa_to_sheet(out); }
+function unpackJson(ws) { const a = XLSX.utils.sheet_to_json(ws, {header: 1}); if (!a.length || a[0][0] !== 'planillaKm') throw new Error('no'); return JSON.parse(a.slice(1).map(r => r[0]).join('')); }
+
+async function shareOrDownload(blob, name) {
+  const file = new File([blob], name, {type: blob.type});
+  if (navigator.canShare && navigator.canShare({files: [file]})) {
+    try { await navigator.share({files: [file], title: name, text: 'Planilla de km ' + perLabel(per)}); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000);
+}
+function needXlsx() { if (!window.XLSX) { toast('El generador de Excel todavía no cargó. Probá de nuevo en unos segundos.'); return false; } return true; }
+
+function exportEmpleador() {
+  if (!needXlsx()) return;
+  const e = S.empresa, wb = XLSX.utils.book_new(), used = new Set(), res = [['Resumen ' + perLabel(per)], ['Empleador', e.razon, 'CUIT', e.cuit], [], ['Chofer', 'CUIL', 'Patente', 'Viajes', 'Km recorridos', 'Km al 100%', 'Viático km', 'Control descarga', 'Días f/residencia', 'Cruces frontera', 'Estado', 'Avisos']];
+  const act = S.choferes.filter(c => c.activo !== false); const sheets = []; const pls = {};
+  let abiertas = 0;
+  act.forEach(c => { const pl = getPl(per, c.id); if (!pl || !pl.viajes.length) return; const r = calc(pl, c, fer()); pls[plKey(per, c.id)] = pl; if (pl.estado !== 'cerrada') abiertas++;
+    res.push([c.nombre, c.cuil || '', pl.patente || c.patente || '', r.T.viajes, r.T.km, r.T.km100, r.T.viat, r.T.cd, r.T.perm, r.T.cru, pl.estado === 'cerrada' ? 'Cerrada' : 'Abierta', r.warns.length]);
+    sheets.push([sheetName(c.nombre, used), sheetFor(e, c, pl, r)]); });
+  if (!sheets.length) return toast('No hay viajes cargados en ' + perLabel(per) + '.');
+  const proceed = () => {
+    const rs = XLSX.utils.aoa_to_sheet(res); rs['!cols'] = [{wch: 28}, {wch: 14}, {wch: 10}].concat(Array(9).fill({wch: 12}));
+    XLSX.utils.book_append_sheet(wb, rs, 'Resumen');
+    sheets.forEach(([n, ws]) => XLSX.utils.book_append_sheet(wb, ws, n));
+    XLSX.utils.book_append_sheet(wb, packJson({v: VER, periodo: per, empresa: e, choferes: act, planillas: pls, feriados: S.feriados, generado: new Date().toISOString()}), '_datos');
+    const buf = XLSX.write(wb, {bookType: 'xlsx', type: 'array'});
+    shareOrDownload(new Blob([buf], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), `Planilla_km_${String(e.cuit).replace(/\D/g, '')}_${per}.xlsx`);
+  };
+  if (abiertas) confirmBox(`Hay ${abiertas} planilla${abiertas > 1 ? 's' : ''} sin cerrar. ¿Enviar igual como borrador?`, 'Enviar igual', proceed); else proceed();
+}
+
+async function importEstudio(files) {
+  if (!needXlsx()) return;
+  let ok = 0, bad = 0;
+  for (const f of files) {
+    try { const wb = XLSX.read(await f.arrayBuffer(), {type: 'array'}); const d = unpackJson(wb.Sheets['_datos']);
+      S.estudio.imports[String(d.empresa.cuit).replace(/\D/g, '') + '|' + d.periodo] = d; ok++; per = d.periodo; }
+    catch (e) { bad++; }
+  }
+  save(); go({v: 'home'});
+  toast(`${ok} archivo${ok === 1 ? '' : 's'} importado${ok === 1 ? '' : 's'}` + (bad ? `, ${bad} no reconocido${bad > 1 ? 's' : ''}` : ''));
+}
+function exportEstudio() {
+  if (!needXlsx()) return;
+  const S0 = num(S.estudio.salarios[per]);
+  const head = ['Empleador', 'CUIT', 'Chofer', 'CUIL', 'Patente', 'Estado', 'Viajes', 'Km recorridos', 'Km al 100%', 'Viático km', 'Control descarga', 'Días f/residencia', 'Cruces frontera', 'Avisos'];
+  const vh = S0 ? valuar({rows: [], T: {}}, 1, 1).map(v => v[0] + ' $') : [];
+  const a = [['Resumen planillas de km ' + perLabel(per)], S0 ? ['Salario básico CLD', S0, 'Divisor jornal', S.estudio.divisor] : ['Sin salario cargado: no se valoriza'], [], head.concat(vh, S0 ? ['Total $'] : [])];
+  (view.rows || []).forEach(x => { const T = x.r.T; const row = [x.im.empresa.razon, x.im.empresa.cuit, x.c.nombre, x.c.cuil || '', x.pl.patente || x.c.patente || '', x.pl.estado === 'cerrada' ? 'Cerrada' : 'Abierta', T.viajes, T.km, T.km100, T.viat, T.cd, T.perm, T.cru, x.r.warns.join(' | ')];
+    if (S0) { const v = valuar(x.r, S0, S.estudio.divisor).map(z => Math.round(z[1] * 100) / 100); row.push(...v, Math.round(v.reduce((p, q) => p + q, 0) * 100) / 100); }
+    a.push(row); });
+  const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(a); ws['!cols'] = head.concat(vh).map(() => ({wch: 14}));
+  XLSX.utils.book_append_sheet(wb, ws, 'Resumen');
+  const used = new Set(['Resumen']);
+  (view.rows || []).forEach(x => XLSX.utils.book_append_sheet(wb, sheetFor(x.im.empresa, x.c, x.pl, x.r), sheetName(x.c.nombre, used)));
+  shareOrDownload(new Blob([XLSX.write(wb, {bookType: 'xlsx', type: 'array'})], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), `Resumen_km_${per}.xlsx`);
+}
+
+/* ---------- copia de seguridad ---------- */
+function backup() { S.ultimoBackup = Date.now(); save(); shareOrDownload(new Blob([JSON.stringify(S)], {type: 'application/json'}), `copia_planilla_km_${ymd(new Date())}.json`); render(); }
+function pickFile(accept, multiple, cb) { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.multiple = multiple; i.onchange = () => cb([...i.files]); i.click(); }
+function restore() { pickFile('.json,application/json', false, async ([f]) => { if (!f) return; try { const d = JSON.parse(await f.text()); if (!d || !d.planillas) throw 0; confirmBox('Esto reemplaza los datos de este celular por los de la copia. ¿Continuar?', 'Restaurar', () => { S = d; save(); go({v: 'home'}); toast('Copia restaurada'); }); } catch (e) { toast('El archivo no es una copia válida.'); } }); }
+
+function confirmBox(msg, ok, fn) {
+  openSheet(`<p style="font-size:18px">${esc(msg)}</p><div class="btns"><button class="btn pri" data-a="cb-ok">${esc(ok)}</button><button class="btn" data-a="close-sheet">Cancelar</button></div>`);
+  confirmBox.fn = fn;
+}
+function menu() {
+  const est = S.modo === 'estudio';
+  openSheet(`<div class="row"><h2 style="margin:0">Menú</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div><div class="btns" style="flex-direction:column">
+  ${est ? '' : '<button class="btn w" data-a="m-emp">Datos del empleador</button>'}
+  <button class="btn w" data-a="m-fer">Feriados nacionales</button>
+  <button class="btn w" data-a="backup">Exportar copia de seguridad</button>
+  <button class="btn w" data-a="restore">Restaurar copia de seguridad</button>
+  ${est ? '' : '<button class="btn w" data-a="m-bajas">Ver choferes dados de baja</button>'}
+  <button class="btn w" data-a="m-modo">Cambiar a modo ${est ? 'empleador' : 'estudio'}</button></div>
+  <p class="mut" style="margin-top:14px">Los datos se guardan solo en este dispositivo. Exportá una copia de seguridad al menos una vez por mes.</p>`);
+}
+
+/* ---------- eventos ---------- */
+function formObj(f) { const o = {}; new FormData(f).forEach((v, k) => o[k] = typeof v === 'string' ? v.trim() : v); return o; }
+
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-a]'); if (!b) return;
+  const a = b.dataset.a, id = b.dataset.id;
+  const cruBtn = d => { const o = $('#cruO'); o.textContent = Math.max(0, num(o.textContent) + d); };
+  switch (a) {
+    case 'modo-empleador': S.modo = 'empleador'; save(); go({v: 'home'}); break;
+    case 'modo-estudio': S.modo = 'estudio'; save(); go({v: 'home'}); break;
+    case 'menu': menu(); break;
+    case 'close-sheet': closeSheet(); break;
+    case 'cb-ok': closeSheet(); confirmBox.fn && confirmBox.fn(); break;
+    case 'home': if (view.v === 'planilla' || view.v === 'ver' || view.v === 'chofer' && !view.from) go({v: 'home'}); else if (view.from) go({v: 'planilla', id: view.from}); else go({v: 'home'}); break;
+    case 'per-1': case 'per+1': per = perShift(per, a === 'per-1' ? -1 : 1); render(); break;
+    case 'open': go({v: 'planilla', id}); break;
+    case 'new-chofer': go({v: 'chofer'}); break;
+    case 'edit-chofer': go({v: 'chofer', id, from: id}); break;
+    case 'baja': confirmBox('¿Dar de baja a este chofer? Sus planillas anteriores se conservan.', 'Dar de baja', () => { chof(view.id).activo = false; save(); go({v: 'home'}); }); break;
+    case 'new-trip': {
+      const pl = getPl(per, view.id, true); const last = calc(pl, chof(view.id), fer()).rows.slice(-1)[0];
+      const d = last ? last.lf : per + '-01';
+      openSheet(tripForm({id: '', sf: d, lf: d, sd: last ? last.la : '', cruces: 0}, true)); break; }
+    case 'vuelta': {
+      const pl = getPl(per, view.id, true); const l = calc(pl, chof(view.id), fer()).rows.slice(-1)[0]; const f = $('#fTrip');
+      f.sd.value = l.la; f.la.value = l.sd; f.km.value = l.km; f.sf.value = l.lf; f.lf.value = l.lf; f.sh.focus(); break; }
+    case 'edit-trip': { const t = getPl(per, view.id).viajes.find(x => x.id === id); if (t) openSheet(tripForm(t, false)); break; }
+    case 'del-trip': { const pl = getPl(per, view.id); const tid = $("#fTrip").tid.value; confirmBox('¿Borrar este viaje?', 'Borrar', () => { pl.viajes = pl.viajes.filter(x => x.id !== tid); save(); render(); }); break; }
+    case 'cru-': cruBtn(-1); break;
+    case 'cru+': cruBtn(1); break;
+    case 'close': {
+      const c = chof(view.id), pl = getPl(per, view.id), r = calc(pl, c, fer());
+      const doIt = () => { pl.estado = 'cerrada'; pl.cerradaTs = Date.now(); save(); render(); toast('Planilla cerrada'); };
+      if (r.warns.length) confirmBox(`Hay ${r.warns.length} aviso${r.warns.length > 1 ? 's' : ''} sin resolver. ¿Cerrar igual?`, 'Cerrar igual', doIt);
+      else confirmBox(`¿Cerrar la planilla de ${perLabel(per)}? Después podés reabrirla si hace falta.`, 'Cerrar', doIt);
+      break; }
+    case 'reopen': { const pl = getPl(per, view.id); pl.estado = 'abierta'; delete pl.cerradaTs; save(); render(); break; }
+    case 'print-one': { const c = chof(view.id), pl = getPl(per, view.id); doPrint([{empresa: S.empresa, c, pl, r: calc(pl, c, fer())}]); break; }
+    case 'print-all': { const it = S.choferes.filter(c => c.activo !== false).map(c => ({c, pl: getPl(per, c.id)})).filter(x => x.pl && x.pl.viajes.length).map(x => ({empresa: S.empresa, c: x.c, pl: x.pl, r: calc(x.pl, x.c, fer())}));
+      if (!it.length) toast('No hay viajes cargados en el mes.'); else doPrint(it); break; }
+    case 'export': exportEmpleador(); break;
+    case 'backup': closeSheet(); backup(); break;
+    case 'restore': closeSheet(); restore(); break;
+    case 'm-emp': closeSheet(); go({v: 'empresa'}); break;
+    case 'm-fer': closeSheet(); go({v: 'ajustes'}); break;
+    case 'm-modo': closeSheet(); S.modo = S.modo === 'estudio' ? 'empleador' : 'estudio'; save(); go({v: 'home'}); break;
+    case 'm-bajas': { const bj = S.choferes.filter(c => c.activo === false);
+      openSheet(`<h2>Choferes dados de baja</h2>${bj.length ? bj.map(c => `<div class="card row"><span>${esc(c.nombre)}</span><button class="btn" style="flex:none" data-a="alta" data-id="${esc(c.id)}">Reactivar</button></div>`).join('') : '<p class="mut">No hay.</p>'}<button class="btn w" data-a="close-sheet">Cerrar</button>`); break; }
+    case 'alta': chof(id).activo = true; save(); closeSheet(); render(); break;
+    case 'save-fer': { const l = $('#ferTxt').value.split(/\s+/).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x)); S.feriados = [...new Set(l)].sort(); save(); toast(S.feriados.length + ' feriados guardados'); break; }
+    case 'import': pickFile('.xlsx', true, importEstudio); break;
+    case 'export-est': exportEstudio(); break;
+    case 'ver': go({v: 'ver', i: +b.dataset.i, rows: view.rows}); break;
+    case 'print-ver': { const x = view.rows[view.i]; doPrint([{empresa: x.im.empresa, c: x.c, pl: x.pl, r: x.r}]); break; }
+    case 'print-est': doPrint((view.rows || []).map(x => ({empresa: x.im.empresa, c: x.c, pl: x.pl, r: x.r}))); break;
+  }
+});
+document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role=button]')) { e.preventDefault(); e.target.click(); } });
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeSheet(); });
+
+document.addEventListener('input', e => {
+  const f = e.target.form;
+  if (f && f.id === 'fTrip' && (e.target.name === 'oi' || e.target.name === 'of')) { const d = num(f.of.value) - num(f.oi.value); if (f.oi.value && f.of.value && d > 0) f.km.value = d; }
+  if (f && f.id === 'fTrip' && e.target.name === 'sf' && (!f.lf.value || f.lf.value < f.sf.value)) f.lf.value = f.sf.value;
+  if (e.target.id === 'sal') { S.estudio.salarios[per] = e.target.value.replace(/[^\d.,]/g, ''); save(); }
+});
+document.addEventListener('change', e => { if (e.target.id === 'sal') render(); });
+
+document.addEventListener('submit', e => {
+  e.preventDefault(); const f = e.target, o = formObj(f);
+  if (f.id === 'fEmp') {
+    if (!cuitOk(o.cuit)) { toast('El CUIT no es válido (revisá el dígito verificador).'); return; }
+    S.empresa = {razon: o.razon, cuit: o.cuit.replace(/\D/g, '').replace(/^(\d{2})(\d{8})(\d)$/, '$1-$2-$3'), dom: o.dom, estudio: o.estudio}; save(); go({v: 'home'});
+  } else if (f.id === 'fCh') {
+    if (o.cuil && !cuitOk(o.cuil)) { toast('El CUIL no es válido.'); return; }
+    o.patente = (o.patente || '').toUpperCase().replace(/\s/g, '');
+    if (view.id) Object.assign(chof(view.id), o); else S.choferes.push({id: uid(), activo: true, ...o});
+    save(); view.from ? go({v: 'planilla', id: view.from}) : go({v: 'home'});
+  } else if (f.id === 'fPl') {
+    const pl = getPl(per, view.id, true); pl.numero = o.numero; pl.patente = (o.patente || '').toUpperCase().replace(/\s/g, ''); save(); render(); toast('Datos guardados');
+  } else if (f.id === 'fTrip') {
+    const pl = getPl(per, view.id, true);
+    if (o.sf.slice(0, 7) !== per) { toast('La fecha de salida tiene que ser de ' + perLabel(per) + '.'); return; }
+    if (parse(o.lf, o.lh) < parse(o.sf, o.sh)) { toast('La llegada no puede ser anterior a la salida.'); return; }
+    if (!(num(o.km) > 0)) { toast('Cargá los km recorridos.'); return; }
+    const t = {id: o.tid || uid(), sf: o.sf, sh: o.sh, sd: o.sd, lf: o.lf, lh: o.lh, la: o.la, oi: o.oi, of: o.of, km: num(o.km), km100: blank(o.km100) ? '' : num(o.km100), perm: blank(o.perm) ? '' : num(o.perm),
+      cd: !!f.cd.checked, cruces: num($('#cruO').textContent), cruTF: !!f.cruTF.checked, cord: !!f.cord.checked, sur: !!f.sur.checked, obs: o.obs};
+    const i = pl.viajes.findIndex(x => x.id === t.id); if (i >= 0) pl.viajes[i] = t; else pl.viajes.push(t);
+    save(); closeSheet(); render(); toast('Viaje guardado');
+  }
+});
+
+load(); render();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+window.__calc = calc; // para pruebas
+}

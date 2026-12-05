@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d4a7a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Planilla Km">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Planilla de Km</title>
+<style>
+/* VOICE: herramienta de trabajo, clara y robusta, para usar en la cabina o la oficina
+   IDEA: la hoja de ruta del camionero: cada viaje es un tramo con salida y llegada
+   PICTURE: la lista de viajes del mes como tramos de ruta, con totales tipo odómetro
+   COLOUR and TYPE: azul de cartel vial, blanco, naranja de seguridad; Barlow y Barlow Condensed
+   LAYOUT: una columna para el celular, barra superior con el período, botón grande de agregar */
+:root{color-scheme:light dark;--bg:light-dark(#f4f6f8,#0f1418);--card:light-dark(#fff,#182129);--ink:light-dark(#13202b,#e8eef3);--mut:light-dark(#5b6b78,#9aabb8);--line:light-dark(#dbe2e8,#2a3641);--blue:#0d4a7a;--blue2:light-dark(#e3eef8,#16324a);--org:#ff6a13;--ok:#1d8a4e;--warn:#b7791f;--bad:#c0392b}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 "Barlow",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+h1,h2,h3,.cond{font-family:"Barlow Condensed","Arial Narrow",system-ui,sans-serif;letter-spacing:.2px}
+h1{font-size:22px;margin:0;line-height:1.1}h2{font-size:24px;margin:0 0 8px}h3{font-size:18px;margin:16px 0 8px}
+button,input,select,textarea{font:inherit;color:inherit}
+input,select,textarea{width:100%;font-size:16px;padding:11px 12px;border:1.5px solid var(--line);border-radius:10px;background:var(--card);min-height:46px}
+input:focus,select:focus,textarea:focus,button:focus-visible{outline:3px solid var(--org);outline-offset:1px}
+label{display:block;font-size:14px;color:var(--mut);margin:10px 0 4px}
+.top{position:sticky;top:0;z-index:5;background:var(--blue);color:#fff;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;display:flex;align-items:center;gap:10px}
+.top .sub{font-size:13px;opacity:.85}
+.top .grow{flex:1}
+.ib{background:transparent;border:0;color:inherit;min-width:44px;min-height:44px;border-radius:10px;font-size:22px;cursor:pointer}
+.ib:active{background:rgba(255,255,255,.15)}
+.per{display:flex;align-items:center;justify-content:space-between;background:var(--card);border-bottom:1px solid var(--line);padding:4px 8px}
+.per .ib{color:var(--blue)}
+:root[data-theme=dark] .per .ib{color:#8fc3ee}
+.per b{font-family:"Barlow Condensed",sans-serif;font-size:21px;text-transform:capitalize}
+main{max-width:760px;margin:0 auto;padding:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.row{display:flex;gap:10px;align-items:center}
+.row>*{flex:1}
+.g2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 10px}
+.g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 8px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:46px;padding:0 16px;border-radius:12px;border:1.5px solid var(--blue);background:var(--card);color:var(--blue);font-weight:600;cursor:pointer;text-decoration:none}
+:root[data-theme=dark] .btn{color:#8fc3ee;border-color:#3f78a6}
+.btn.pri{background:var(--blue);color:#fff;border-color:var(--blue)}
+.btn.org{background:var(--org);border-color:var(--org);color:#fff}
+.btn.del{border-color:var(--bad);color:var(--bad)}
+.btn.w{width:100%}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.btns .btn{flex:1 1 150px}
+.fab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:6;min-height:58px;border-radius:29px;padding:0 22px;font-size:18px;box-shadow:0 6px 18px rgba(0,0,0,.25)}
+.chip{display:inline-block;font-size:13px;padding:2px 9px;border-radius:20px;background:var(--blue2);color:var(--ink);white-space:nowrap}
+.chip.ok{background:#d7f0e1;color:#14532d}.chip.wa{background:#fdf0d5;color:#7a4b06}.chip.no{background:#eceff1;color:#455a64}
+:root[data-theme=dark] .chip.ok{background:#16402a;color:#bff0d3}:root[data-theme=dark] .chip.wa{background:#4a3510;color:#fde2a8}:root[data-theme=dark] .chip.no{background:#2a343c;color:#c5d0d8}
+.list .card{cursor:pointer}
+.chof{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.chof .n{font-weight:700;font-size:18px}
+.mut{color:var(--mut);font-size:14px}
+.odo{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:10px 0}
+.odo div{background:var(--blue);color:#fff;border-radius:10px;padding:8px 6px;text-align:center}
+.odo b{display:block;font-family:"Barlow Condensed",sans-serif;font-size:24px;line-height:1.1;font-variant-numeric:tabular-nums}
+.odo span{font-size:12px;opacity:.9}
+.odo div.alt{background:var(--blue2);color:var(--ink)}
+.trip{position:relative;padding-left:26px}
+.trip:before{content:"";position:absolute;left:9px;top:20px;bottom:20px;border-left:3px dashed var(--org)}
+.trip .pt{position:relative}
+.trip .pt:before{content:"";position:absolute;left:-22px;top:6px;width:11px;height:11px;border-radius:50%;background:var(--org);border:2px solid var(--card)}
+.trip .pt.b:before{background:var(--blue)}
+.trip .when{font-variant-numeric:tabular-nums;color:var(--mut);font-size:14px}
+.trip .where{font-weight:600}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.warns{border-left:4px solid var(--warn);background:light-dark(#fff8ea,#2e2410)}
+.warns li{margin:3px 0;font-size:14px}
+.sheet{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.45);display:none;align-items:flex-end;justify-content:center}
+.sheet.on{display:flex}
+.sheet .pane{background:var(--bg);width:100%;max-width:640px;max-height:94vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(20px + env(safe-area-inset-bottom))}
+.tog{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.tog input[type=checkbox]{width:26px;height:26px;min-height:0;flex:none}
+.step{display:flex;align-items:center;gap:6px;flex:none}
+.step button{width:44px;height:44px;border-radius:10px;border:1.5px solid var(--line);background:var(--card);font-size:20px}
+.step output{min-width:28px;text-align:center;font-weight:700}
+.hint{font-size:13px;color:var(--mut);margin-top:4px}
+.empty{text-align:center;padding:30px 10px;color:var(--mut)}
+.toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#13202b;color:#fff;padding:10px 16px;border-radius:10px;z-index:30;display:none;max-width:90vw}
+table.t{width:100%;border-collapse:collapse;font-size:14px}
+table.t th,table.t td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:right;white-space:nowrap}
+table.t th:first-child,table.t td:first-child{text-align:left;white-space:normal}
+.scroll{overflow-x:auto}
+details summary{cursor:pointer;font-weight:600;min-height:40px;display:flex;align-items:center}
+#print{display:none}
+@media(max-width:380px){.odo b{font-size:20px}}
+@media print{
+  @page{size:A4 landscape;margin:7mm}
+  body{background:#fff;color:#000;padding:0}
+  body>*:not(#print){display:none!important}
+  #print{display:block}
+  .pl{page-break-after:always;font:10.5px/1.25 Arial,sans-serif;color:#000;border:1.5px solid #000;padding:6px 8px}
+  .pl:last-child{page-break-after:auto}
+  .pl h4{margin:0 0 6px;font-size:12px}
+  .pl .hd{display:flex;gap:10px;margin:5px 0}.pl .hd span{flex:1;border-bottom:1px solid #000;padding:0 4px;min-height:15px}
+  .pl table{width:100%;border-collapse:collapse;margin-top:6px}
+  .pl th,.pl td{border:1px solid #000;padding:2px 3px;text-align:center;height:17px}
+  .pl th{font-size:9.5px;font-weight:700}
+  .pl td.l{text-align:left}
+  .pl .sig{display:flex;gap:40px;margin-top:26px}.pl .sig span{flex:1;border-top:1px solid #000;padding-top:3px;text-align:center}
+  .pl .nt{font-size:8.5px;margin-top:8px;color:#333}
+}
+</style>
+</head>
+<body>
+<div id="app"><div class="top"><h1>Planilla de Km</h1></div><main><p class="empty">Cargando…</p></main></div>
+<div class="sheet" id="sheet"><div class="pane" id="pane"></div></div>
+<div class="toast" id="toast"></div>
+<div id="print"></div>
+<script src="vendor/xlsx.full.min.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>
