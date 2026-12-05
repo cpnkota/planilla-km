@@ -556,28 +556,27 @@ function asunto(tipo) { const e = S.empresa; const base = `Planilla de km - ${e.
 const fh = ts => new Date(ts).toLocaleString('es-AR', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'});
 function sendSheet(m, canFile) {
   const ya = S.envios[pendiente.per], hist = (S.historial[pendiente.per] || []).slice().reverse(), mio = S.empresa.miEmail || '';
-  const btnArchivo = (act, label) => canFile ? `<button class="btn org w big" data-a="${act}">${label}</button>` : `<button class="btn org w big" data-a="send-save">Descargar el Excel</button><div class="hint">Después adjuntalo con el clip en un mail (está en Descargas).</div>`;
+  const prim = canFile ? `<button class="btn org w big" style="margin:0" data-a="send-share">${ya ? 'Reenviar' : 'Enviar'} Excel y PDF por Gmail</button>` : `<button class="btn org w big" style="margin:0" data-a="send-save">Descargar Excel y PDF</button>`;
   return `<div class="row"><h2 style="margin:0">${ya ? 'Reenviar planilla' : 'Enviar al estudio'}</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
-  <p class="mut" style="margin:4px 0 0">Archivo: <b>${esc(pendiente.name)}</b></p>
-  ${ya ? `<div class="card warns" style="margin-top:8px">Este mes ya se envió al estudio el ${esc(fh(ya))}. Si lo mandás de nuevo, el asunto dice <b>REENVÍO</b> para que el estudio use el último.</div>` : ''}
-  <details class="card" style="margin-top:10px"${ya ? '' : ' open'}><summary>Antes: mandarme una copia para revisar</summary>
-  <label for="myMail">Mi email</label><div class="row"><input id="myMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(mio)}" placeholder="tu@correo.com"><button class="btn" style="flex:none" data-a="copy-my">Copiar</button></div>
-  <div style="margin-top:10px">${canFile ? '<button class="btn w" data-a="send-copia">Enviarme una copia</button>' : '<button class="btn w" data-a="send-save">Descargar el Excel</button>'}</div>
-  <div class="hint">La copia no cuenta como envío al estudio. Si encontrás un error, <b>corregilo en la app</b> (tocá el viaje) y volvé a enviar: los cambios que hagas en el Excel no vuelven a la app.</div></details>
-  <h3>Paso 1: mandar el archivo al estudio</h3>
+  <p class="mut" style="margin:4px 0 0">${esc(perLabel(pendiente.per))}: ${pendiente.files.map(f => esc(f.name)).join(' y ')}</p>
+  ${ya ? `<div class="card warns" style="margin:8px 0 0">Ya se envió el ${esc(fh(ya))}. El asunto va a decir <b>REENVÍO</b>.</div>` : ''}
   <label for="sendMail">Email del estudio (queda guardado)</label>
   <div class="row"><input id="sendMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(m)}" placeholder="estudio@ejemplo.com"><button class="btn" style="flex:none" data-a="copy-mail">Copiar</button></div>
   <label>Asunto</label><div class="row"><input id="sendSubj" readonly value="${esc(asunto())}"><button class="btn" style="flex:none" data-a="copy-subj">Copiar</button></div>
-  <div style="margin-top:12px">${btnArchivo('send-share', ya ? 'Reenviar el archivo por Gmail' : 'Compartir el archivo por Gmail')}</div>
-  ${canFile ? '<div class="hint">Se abre la lista de aplicaciones: elegí <b>Gmail</b>. El Excel ya va adjunto. En "Para" pegá el email del estudio y en "Asunto" el asunto (botones Copiar).</div>' : ''}
-  <details style="margin-top:10px"><summary>Otra opción: mail armado sin adjunto</summary>
-  <button class="btn w" data-a="send-mail">Descargar el Excel y abrir un mail</button>
-  <div class="hint" style="color:var(--bad)"><b>Ese mail NO lleva el archivo.</b> Antes de enviarlo tenés que adjuntarlo con el clip desde Descargas.</div></details>
-  <h3>Paso 2: confirmar</h3>
-  <button class="btn pri w" data-a="send-ok">Sí, ya ${ya ? 'reenvié' : 'envié'} el archivo al estudio</button>
-  <div class="hint">La app marca el mes como enviado solo cuando lo confirmás.</div>
-  ${hist.length ? `<h3>Historial de ${esc(perLabel(pendiente.per))}</h3><ul style="margin:0;padding-left:18px">${hist.map(h => `<li>${esc(fh(h.ts))}: ${h.tipo === 'copia' ? 'copia a mi correo' : h.tipo === 'reenvio' ? 'reenvío al estudio' : 'envío al estudio'}</li>`).join('')}</ul>` : ''}`;
+  <div class="hint">${canFile ? 'Tocá el botón naranja de abajo y elegí <b>Gmail</b>: los archivos ya van adjuntos. En "Para" y "Asunto" pegá lo que copiaste acá.' : 'Este equipo no permite compartir archivos: se descargan y los adjuntás con el clip en tu correo.'}</div>
+  <div id="sendMsg" class="card warns" style="display:none;margin-top:8px"></div>
+  <details class="card" style="margin-top:10px"><summary>Mandarme una copia para revisar</summary>
+  <label for="myMail">Mi email</label><div class="row"><input id="myMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(mio)}" placeholder="tu@correo.com"><button class="btn" style="flex:none" data-a="copy-my">Copiar</button></div>
+  <div style="margin-top:10px">${canFile ? '<button class="btn w" data-a="send-copia">Enviarme una copia</button>' : '<button class="btn w" data-a="send-save">Descargar Excel y PDF</button>'}</div>
+  <div class="hint">La copia no cuenta como envío al estudio. Si encontrás un error, corregilo en la app y volvé a enviar: lo que cambies en el Excel no vuelve a la app.</div></details>
+  <details class="card"><summary>Otra opción: mail armado sin adjunto</summary>
+  <button class="btn w" data-a="send-mail">Descargar archivos y abrir un mail</button>
+  <div class="hint" style="color:var(--bad)"><b>Ese mail NO lleva los archivos.</b> Adjuntalos con el clip desde Descargas antes de enviarlo.</div></details>
+  ${hist.length ? `<details class="card"><summary>Historial de envíos (${hist.length})</summary><ul style="margin:0;padding-left:18px">${hist.map(h => `<li>${esc(fh(h.ts))}: ${h.tipo === 'copia' ? 'copia a mi correo' : h.tipo === 'reenvio' ? 'reenvío al estudio' : 'envío al estudio'}</li>`).join('')}</ul></details>` : ''}
+  <div class="sbar"><div class="mut" style="font-size:13px;margin-bottom:6px">1) ${ya ? 'Reenviá' : 'Enviá'} los archivos · 2) Confirmá</div>${prim}
+  <button class="btn pri w" style="margin-top:8px" data-a="send-ok">2) Sí, ya ${ya ? 'reenvié' : 'envié'} el archivo</button></div>`;
 }
+function sendMsg(t) { const d = $('#sendMsg'); if (d) { d.textContent = t; d.style.display = 'block'; } toast(t); }
 async function copiar(txt) { try { await navigator.clipboard.writeText(txt); toast('Copiado'); } catch (e) { toast('No se pudo copiar: mantené apretado el texto para copiarlo.'); } }
 function bajar(blob, name) { const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); }
 async function enviar(modo) {
@@ -594,8 +593,8 @@ async function enviar(modo) {
     return;
   }
   if (modo === 'share') {
-    try { await navigator.share({files: fl(), title: asunto(), text: `Planilla de km de ${perLabel(pendiente.per)} - ${e.razon} (CUIT ${e.cuit}).`}); toast('Cuando lo hayas enviado, confirmalo en el Paso 2'); }
-    catch (err) { if (!err || err.name !== 'AbortError') { toast('No se pudo compartir. Se descarga el archivo para adjuntarlo a mano.'); bajarTodo(); } }
+    try { await navigator.share({files: fl(), title: asunto(), text: `Planilla de km de ${perLabel(pendiente.per)} - ${e.razon} (CUIT ${e.cuit}).`}); sendMsg('Cuando termines de enviarlo en Gmail, tocá "Sí, ya ' + (S.envios[pendiente.per] ? 'reenvié' : 'envié') + '" abajo.'); }
+    catch (err) { if (!err || err.name !== 'AbortError') { sendMsg('El celular no dejó compartir (' + ((err && err.name) || 'error') + '). Se descargaron los archivos: adjuntalos con el clip en tu correo y después confirmá abajo.'); bajarTodo(); } }
   } else if (modo === 'mail') {
     if (!mailOk(m)) { toast('Escribí el email del estudio para abrir el mail.'); if (inp) inp.focus(); return; }
     bajarTodo();
