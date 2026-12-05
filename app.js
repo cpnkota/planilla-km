@@ -183,7 +183,7 @@ function vEmpresa(first) {
   <label for="eRaz">Nombre de la firma empleadora o empleador</label><input id="eRaz" name="razon" required value="${esc(e.razon)}" autocomplete="organization">
   <label for="eCuit">CUIT</label><input id="eCuit" name="cuit" inputmode="numeric" required value="${esc(e.cuit)}" placeholder="30-12345678-9">
   <label for="eDom">Domicilio (opcional)</label><input id="eDom" name="dom" value="${esc(e.dom)}">
-  <label for="eEst">Email del estudio contable</label><input id="eEst" name="estudioEmail" type="email" inputmode="email" autocomplete="off" value="${esc(e.estudioEmail || S.estudioEmail || '')}" placeholder="estudio@ejemplo.com">
+  <label for="eEst">Email del estudio contable</label><input id="eEst" name="estudioEmail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="email" value="${esc(e.estudioEmail || S.estudioEmail || '')}" placeholder="estudio@ejemplo.com">
   <div class="hint">A este correo se envía la planilla de cada mes.</div>
   <div class="btns"><button class="btn pri" type="submit">Guardar</button></div></form>
   ${first ? '<p class="mut">Podés cambiar estos datos cuando quieras desde el menú.</p>' : ''}</main>`;
@@ -366,7 +366,11 @@ function sheetFor(empresa, c, pl, r) {
   a.push([], ['Conformidad del empleador', '', '', '', '', '', 'Conformidad del chofer']);
   if (r.warns.length) { a.push([], ['Avisos de control']); r.warns.forEach(w => a.push([w])); }
   const ws = XLSX.utils.aoa_to_sheet(a);
+  // totales con fórmulas: si el estudio corrige un viaje, el total se recalcula
+  const n = r.rows.length, tr = 6 + n; // fila 0-indexada de TOTALES
+  if (n) for (let c0 = 6; c0 <= 12; c0++) { const col = XLSX.utils.encode_col(c0); const cell = ws[XLSX.utils.encode_cell({r: tr, c: c0})]; if (cell) cell.f = `SUM(${col}7:${col}${6 + n})`; }
   ws['!cols'] = [6, 10, 22, 6, 10, 22, 10, 10, 10, 10, 10, 12, 10].map(w => ({wch: w}));
+  ws.__tot = tr + 1;
   return ws;
 }
 function sheetName(n, used) { let b = String(n).replace(/[\\/?*[\]:]/g, ' ').slice(0, 28) || 'Chofer'; let s = b, i = 2; while (used.has(s)) s = b.slice(0, 26) + ' ' + i++; used.add(s); return s; }
@@ -390,9 +394,12 @@ function exportEmpleador() {
   act.forEach(c => { const pl = getPl(per, c.id); if (!pl || !pl.viajes.length) return; const r = calc(pl, c, fer()); pls[plKey(per, c.id)] = pl; if (pl.estado !== 'cerrada') abiertas++;
     res.push([c.nombre, c.cuil || '', pl.patente || c.patente || '', r.T.viajes, r.T.km, r.T.km100, r.T.viat, r.T.cd, r.T.perm, r.T.cru, pl.estado === 'cerrada' ? 'Cerrada' : 'Abierta', r.warns.length]);
     sheets.push([sheetName(c.nombre, used), sheetFor(e, c, pl, r)]); });
+  const links = sheets.map(([n, ws]) => [n, ws.__tot]);
   if (!sheets.length) return toast('No hay viajes cargados en ' + perLabel(per) + '.');
   const proceed = () => {
-    const rs = XLSX.utils.aoa_to_sheet(res); rs['!cols'] = [{wch: 28}, {wch: 14}, {wch: 10}].concat(Array(9).fill({wch: 12}));
+    const rs = XLSX.utils.aoa_to_sheet(res);
+    // el resumen toma los totales de la hoja de cada chofer
+    links.forEach(([n, tot], i) => [[4, 'G'], [5, 'H'], [6, 'I'], [7, 'J'], [8, 'K'], [9, 'M']].forEach(([c0, col]) => { const cell = rs[XLSX.utils.encode_cell({r: 4 + i, c: c0})]; if (cell) cell.f = `'${n.replace(/'/g, "''")}'!${col}${tot}`; })); rs['!cols'] = [{wch: 28}, {wch: 14}, {wch: 10}].concat(Array(9).fill({wch: 12}));
     XLSX.utils.book_append_sheet(wb, rs, 'Resumen');
     sheets.forEach(([n, ws]) => XLSX.utils.book_append_sheet(wb, ws, n));
     XLSX.utils.book_append_sheet(wb, packJson({v: VER, periodo: per, empresa: e, choferes: act, planillas: pls, feriados: S.feriados, generado: new Date().toISOString()}), '_datos');
@@ -402,7 +409,8 @@ function exportEmpleador() {
     openSheet(`<div class="row"><h2 style="margin:0">Enviar al estudio</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
     <p class="mut">Archivo: ${esc(pendiente.name)}${m ? '<br>Destino: ' + esc(m) : ''}</p>
     ${canFile ? '<button class="btn org w big" data-a="send-share">Compartir el archivo (Gmail, WhatsApp…)</button><div class="hint">Elegí Gmail o tu correo: el archivo ya va adjunto. ' + (m ? 'Escribí como destinatario ' + esc(m) + '.' : '') + '</div>' : ''}
-    ${m ? `<button class="btn ${canFile ? '' : 'org big'} w" style="margin-top:10px" data-a="send-mail">Abrir un mail al estudio</button><div class="hint">Primero se guarda el Excel en el celular. Después adjuntalo en el mail que se abre (botón del clip).</div>` : '<div class="card warns" style="margin-top:10px">Cargá el email del estudio en el menú ☰ → Datos del empleador para que el mail salga con el destinatario listo.</div>'}
+    <label for="sendMail" style="margin-top:14px">Email del estudio (queda guardado)</label><input id="sendMail" type="email" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(m)}" placeholder="estudio@ejemplo.com">
+    <button class="btn ${canFile ? '' : 'org big'} w" style="margin-top:10px" data-a="send-mail">Abrir un mail al estudio</button><div class="hint">Primero se guarda el Excel en el celular. Después adjuntalo en el mail que se abre (botón del clip).</div>
     <button class="btn w" style="margin-top:10px" data-a="send-save">Solo guardar el archivo</button>`);
   };
   if (abiertas) confirmBox(`Hay ${abiertas} planilla${abiertas > 1 ? 's' : ''} sin cerrar. ¿Enviar igual como borrador?`, 'Enviar igual', proceed); else proceed();
@@ -412,13 +420,15 @@ let pendiente = null;
 function asunto() { const e = S.empresa; return `Planilla de km - ${e.razon} - CUIT ${e.cuit} - ${perLabel(pendiente.per)}`; }
 async function enviar(modo) {
   if (!pendiente) return;
-  const {blob, name} = pendiente, e = S.empresa, m = mailEstudio();
+  const {blob, name} = pendiente, e = S.empresa, inp = $('#sendMail'), m = (inp && inp.value.trim()) || mailEstudio();
+  if (mailOk(m) && e.estudioEmail !== m) { e.estudioEmail = m; save(); }
   const cuerpo = `Adjunto la planilla de km de ${perLabel(pendiente.per)} de ${e.razon} (CUIT ${e.cuit}), generada con la app Planilla de Km.`;
   const marcar = () => { S.envios[pendiente.per] = Date.now(); save(); closeSheet(); render(); };
   if (modo === 'share') {
     try { await navigator.share({files: [new File([blob], name, {type: blob.type})], title: asunto(), text: cuerpo}); marcar(); toast('Enviado'); }
     catch (err) { if (!err || err.name !== 'AbortError') toast('No se pudo compartir. Probá con "Abrir un mail al estudio".'); }
   } else {
+    if (modo === 'mail' && !mailOk(m)) { toast('Escribí el email del estudio para abrir el mail.'); const i = $('#sendMail'); if (i) i.focus(); return; }
     const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000);
     if (modo === 'mail') {
       setTimeout(() => { location.href = 'mailto:' + encodeURIComponent(m).replace('%40', '@') + '?subject=' + encodeURIComponent(asunto()) + '&body=' + encodeURIComponent(cuerpo + '\n\n(Adjuntar el archivo ' + name + ' que se guardó en Descargas.)'); }, 600);
@@ -543,6 +553,7 @@ document.addEventListener('input', e => {
   const f = e.target.form;
   if (f && f.id === 'fTrip' && (e.target.name === 'oi' || e.target.name === 'of')) { const d = num(f.of.value) - num(f.oi.value); if (f.oi.value && f.of.value && d > 0) f.km.value = d; }
   if (f && f.id === 'fTrip' && e.target.name === 'sf' && (!f.lf.value || f.lf.value < f.sf.value)) f.lf.value = f.sf.value;
+  if (e.target.id === 'sendMail') { const v = e.target.value.trim(); if (mailOk(v) && S.empresa) { S.empresa.estudioEmail = v; save(); } }
   if (e.target.id === 'sal') { S.estudio.salarios[per] = e.target.value.replace(/[^\d.,]/g, ''); save(); }
 });
 document.addEventListener('change', e => { if (e.target.id === 'sal') render(); });
