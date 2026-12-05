@@ -38,7 +38,7 @@ function load() {
   if (!S) S = {v: VER, modo: null, empresa: null, choferes: [], planillas: {}, feriados: FER_DEF.slice(), estudio: {imports: {}, salarios: {}, divisor: 24}, ultimoBackup: null};
   S.estudio = S.estudio || {imports: {}, salarios: {}, divisor: 24};
   S.feriados = S.feriados || FER_DEF.slice();
-  S.envios = S.envios || {};
+  S.envios = S.envios || {}; S.historial = S.historial || {};
   const u = urlEstudio();
   if (u) { S.estudioEmail = u; if (S.empresa && !S.empresa.estudioEmail) S.empresa.estudioEmail = u; }
 }
@@ -204,6 +204,7 @@ function vEmpresa(first) {
   <label for="eDom">Domicilio (opcional)</label><input id="eDom" name="dom" value="${esc(e.dom)}">
   <label for="eEst">Email del estudio contable</label><input id="eEst" name="estudioEmail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="email" value="${esc(e.estudioEmail || S.estudioEmail || '')}" placeholder="estudio@ejemplo.com">
   <div class="hint">A este correo se envía la planilla de cada mes.</div>
+  <label for="eMio">Mi email (opcional, para mandarme una copia)</label><input id="eMio" name="miEmail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="email" value="${esc(e.miEmail || '')}">
   <div class="btns"><button class="btn pri" type="submit">Guardar</button></div></form>
   ${first ? '<p class="mut">Podés cambiar estos datos cuando quieras desde el menú.</p>' : ''}</main>`;
 }
@@ -230,7 +231,7 @@ function vHome() {
   <div class="btns"><button class="btn ${act.length ? '' : 'pri'}" data-a="new-chofer">+ Agregar chofer</button></div>
   <div class="card" style="margin-top:16px"><b>Enviar ${esc(perLabel(per))} al estudio</b><div class="mut">${done} de ${act.length} planillas cerradas. Se arma un Excel con todas las planillas del mes${mailEstudio() ? ' para ' + esc(mailEstudio()) : ''}.</div>
   ${S.envios[per] ? `<div class="mut" style="color:var(--ok)">✓ Enviado el ${esc(new Date(S.envios[per]).toLocaleString('es-AR'))}</div>` : ''}
-  <div class="btns"><button class="btn org" data-a="export" ${act.length ? '' : 'disabled'}>Enviar al estudio</button><button class="btn" data-a="print-all" ${act.length ? '' : 'disabled'}>Imprimir planillas</button></div></div></main>`;
+  <div class="btns"><button class="btn org" data-a="export" ${act.length ? '' : 'disabled'}>${S.envios[per] ? 'Reenviar / enviar copia' : 'Enviar al estudio'}</button><button class="btn" data-a="print-all" ${act.length ? '' : 'disabled'}>Imprimir planillas</button></div></div></main>`;
 }
 
 function vChofer() {
@@ -432,26 +433,31 @@ function exportEmpleador() {
 }
 
 let pendiente = null;
-function asunto() { const e = S.empresa; return `Planilla de km - ${e.razon} - CUIT ${e.cuit} - ${perLabel(pendiente.per)}`; }
+function asunto(tipo) { const e = S.empresa; const base = `Planilla de km - ${e.razon} - CUIT ${e.cuit} - ${perLabel(pendiente.per)}`; return tipo === 'copia' ? 'COPIA PARA REVISAR - ' + base : S.envios[pendiente.per] ? 'REENVÍO - ' + base : base; }
+const fh = ts => new Date(ts).toLocaleString('es-AR', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'});
 function sendSheet(m, canFile) {
-  const ya = S.envios[pendiente.per];
-  return `<div class="row"><h2 style="margin:0">Enviar al estudio</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
+  const ya = S.envios[pendiente.per], hist = (S.historial[pendiente.per] || []).slice().reverse(), mio = S.empresa.miEmail || '';
+  const btnArchivo = (act, label) => canFile ? `<button class="btn org w big" data-a="${act}">${label}</button>` : `<button class="btn org w big" data-a="send-save">Descargar el Excel</button><div class="hint">Después adjuntalo con el clip en un mail (está en Descargas).</div>`;
+  return `<div class="row"><h2 style="margin:0">${ya ? 'Reenviar planilla' : 'Enviar al estudio'}</h2><button class="ib" data-a="close-sheet" style="flex:none;color:var(--ink)" aria-label="Cerrar">✕</button></div>
   <p class="mut" style="margin:4px 0 0">Archivo: <b>${esc(pendiente.name)}</b></p>
+  ${ya ? `<div class="card warns" style="margin-top:8px">Este mes ya se envió al estudio el ${esc(fh(ya))}. Si lo mandás de nuevo, el asunto dice <b>REENVÍO</b> para que el estudio use el último.</div>` : ''}
+  <details class="card" style="margin-top:10px"${ya ? '' : ' open'}><summary>Antes: mandarme una copia para revisar</summary>
+  <label for="myMail">Mi email</label><div class="row"><input id="myMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(mio)}" placeholder="tu@correo.com"><button class="btn" style="flex:none" data-a="copy-my">Copiar</button></div>
+  <div style="margin-top:10px">${canFile ? '<button class="btn w" data-a="send-copia">Enviarme una copia</button>' : '<button class="btn w" data-a="send-save">Descargar el Excel</button>'}</div>
+  <div class="hint">La copia no cuenta como envío al estudio. Si encontrás un error, <b>corregilo en la app</b> (tocá el viaje) y volvé a enviar: los cambios que hagas en el Excel no vuelven a la app.</div></details>
+  <h3>Paso 1: mandar el archivo al estudio</h3>
   <label for="sendMail">Email del estudio (queda guardado)</label>
   <div class="row"><input id="sendMail" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(m)}" placeholder="estudio@ejemplo.com"><button class="btn" style="flex:none" data-a="copy-mail">Copiar</button></div>
   <label>Asunto</label><div class="row"><input id="sendSubj" readonly value="${esc(asunto())}"><button class="btn" style="flex:none" data-a="copy-subj">Copiar</button></div>
-  <h3>Paso 1: mandar el archivo</h3>
-  ${canFile ? `<button class="btn org w big" data-a="send-share">Compartir el archivo por Gmail</button>
-  <div class="hint">Se abre la lista de aplicaciones: elegí <b>Gmail</b> (o tu correo). El Excel ya va adjunto. En "Para" pegá el email del estudio (botón Copiar de arriba).</div>`
-  : `<button class="btn org w big" data-a="send-save">Descargar el Excel</button>
-  <div class="hint">Después abrí tu correo, escribí un mail al estudio y adjuntá el archivo con el clip (está en Descargas).</div>`}
+  <div style="margin-top:12px">${btnArchivo('send-share', ya ? 'Reenviar el archivo por Gmail' : 'Compartir el archivo por Gmail')}</div>
+  ${canFile ? '<div class="hint">Se abre la lista de aplicaciones: elegí <b>Gmail</b>. El Excel ya va adjunto. En "Para" pegá el email del estudio y en "Asunto" el asunto (botones Copiar).</div>' : ''}
   <details style="margin-top:10px"><summary>Otra opción: mail armado sin adjunto</summary>
   <button class="btn w" data-a="send-mail">Descargar el Excel y abrir un mail</button>
   <div class="hint" style="color:var(--bad)"><b>Ese mail NO lleva el archivo.</b> Antes de enviarlo tenés que adjuntarlo con el clip desde Descargas.</div></details>
   <h3>Paso 2: confirmar</h3>
-  ${ya ? `<div class="mut" style="color:var(--ok)">✓ Marcado como enviado el ${esc(new Date(ya).toLocaleString('es-AR'))}</div>` : ''}
-  <button class="btn ${ya ? '' : 'pri'} w" data-a="send-ok">Sí, ya envié el archivo al estudio</button>
-  <div class="hint">La app marca el mes como enviado solo cuando lo confirmás.</div>`;
+  <button class="btn pri w" data-a="send-ok">Sí, ya ${ya ? 'reenvié' : 'envié'} el archivo al estudio</button>
+  <div class="hint">La app marca el mes como enviado solo cuando lo confirmás.</div>
+  ${hist.length ? `<h3>Historial de ${esc(perLabel(pendiente.per))}</h3><ul style="margin:0;padding-left:18px">${hist.map(h => `<li>${esc(fh(h.ts))}: ${h.tipo === 'copia' ? 'copia a mi correo' : h.tipo === 'reenvio' ? 'reenvío al estudio' : 'envío al estudio'}</li>`).join('')}</ul>` : ''}`;
 }
 async function copiar(txt) { try { await navigator.clipboard.writeText(txt); toast('Copiado'); } catch (e) { toast('No se pudo copiar: mantené apretado el texto para copiarlo.'); } }
 function bajar(blob, name) { const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); }
@@ -459,7 +465,15 @@ async function enviar(modo) {
   if (!pendiente) return;
   const {blob, name} = pendiente, e = S.empresa, inp = $('#sendMail'), m = (inp && inp.value.trim()) || mailEstudio();
   if (mailOk(m) && e.estudioEmail !== m) { e.estudioEmail = m; save(); }
-  if (modo === 'ok') { S.envios[pendiente.per] = Date.now(); save(); closeSheet(); render(); toast('Mes marcado como enviado'); return; }
+  const reg = tipo => { (S.historial[pendiente.per] = S.historial[pendiente.per] || []).push({ts: Date.now(), tipo}); save(); };
+  if (modo === 'ok') { reg(S.envios[pendiente.per] ? 'reenvio' : 'estudio'); S.envios[pendiente.per] = Date.now(); save(); closeSheet(); render(); toast('Envío registrado'); return; }
+  if (modo === 'copia') {
+    const mi = ($('#myMail') && $('#myMail').value.trim()) || '';
+    if (mi && mailOk(mi) && e.miEmail !== mi) { e.miEmail = mi; save(); }
+    try { await navigator.share({files: [new File([blob], name, {type: blob.type})], title: asunto('copia'), text: 'Copia para revisar antes de enviar al estudio.'}); reg('copia'); toast('Copia compartida. No cuenta como envío al estudio.'); }
+    catch (err) { if (!err || err.name !== 'AbortError') { bajar(blob, name); toast('Se descargó el archivo para que lo revises.'); } }
+    return;
+  }
   if (modo === 'share') {
     try { await navigator.share({files: [new File([blob], name, {type: blob.type})], title: asunto(), text: `Planilla de km de ${perLabel(pendiente.per)} - ${e.razon} (CUIT ${e.cuit}).`}); toast('Cuando lo hayas enviado, confirmalo en el Paso 2'); }
     catch (err) { if (!err || err.name !== 'AbortError') { toast('No se pudo compartir. Se descarga el archivo para adjuntarlo a mano.'); bajar(blob, name); } }
@@ -569,6 +583,8 @@ document.addEventListener('click', ev => {
     case 'send-mail': enviar('mail'); break;
     case 'send-save': enviar('save'); break;
     case 'send-ok': enviar('ok'); break;
+    case 'send-copia': enviar('copia'); break;
+    case 'copy-my': { const v = $('#myMail').value.trim(); if (!mailOk(v)) toast('Escribí primero tu email.'); else { S.empresa.miEmail = v; save(); copiar(v); } break; }
     case 'copy-mail': { const v = $('#sendMail').value.trim(); if (!mailOk(v)) toast('Escribí primero el email del estudio.'); else copiar(v); break; }
     case 'copy-subj': copiar($('#sendSubj').value); break;
     case 'backup': closeSheet(); backup(); break;
@@ -595,6 +611,7 @@ document.addEventListener('input', e => {
   const f = e.target.form;
   if (f && f.id === 'fTrip' && (e.target.name === 'oi' || e.target.name === 'of')) { const d = num(f.of.value) - num(f.oi.value); if (f.oi.value && f.of.value && d > 0) f.km.value = d; }
   if (f && f.id === 'fTrip' && e.target.name === 'sf' && (!f.lf.value || f.lf.value < f.sf.value)) f.lf.value = f.sf.value;
+  if (e.target.id === 'myMail') { const v = e.target.value.trim(); if (mailOk(v) && S.empresa) { S.empresa.miEmail = v; save(); } }
   if (e.target.id === 'sendMail') { const v = e.target.value.trim(); if (mailOk(v) && S.empresa) { S.empresa.estudioEmail = v; save(); } }
   if (e.target.id === 'sal') { S.estudio.salarios[per] = e.target.value.replace(/[^\d.,]/g, ''); save(); }
 });
@@ -605,7 +622,8 @@ document.addEventListener('submit', e => {
   if (f.id === 'fEmp') {
     if (!cuitOk(o.cuit)) { toast('El CUIT no es válido (revisá el dígito verificador).'); return; }
     if (o.estudioEmail && !mailOk(o.estudioEmail)) { toast('El email del estudio no es válido.'); return; }
-    S.empresa = {razon: o.razon, cuit: o.cuit.replace(/\D/g, '').replace(/^(\d{2})(\d{8})(\d)$/, '$1-$2-$3'), dom: o.dom, estudioEmail: o.estudioEmail}; save(); go({v: 'home'});
+    if (o.miEmail && !mailOk(o.miEmail)) { toast('Tu email no es válido.'); return; }
+    S.empresa = {razon: o.razon, cuit: o.cuit.replace(/\D/g, '').replace(/^(\d{2})(\d{8})(\d)$/, '$1-$2-$3'), dom: o.dom, estudioEmail: o.estudioEmail, miEmail: o.miEmail}; save(); go({v: 'home'});
   } else if (f.id === 'fCh') {
     if (o.cuil && !cuitOk(o.cuil)) { toast('El CUIL no es válido.'); return; }
     o.patente = (o.patente || '').toUpperCase().replace(/\s/g, '');
